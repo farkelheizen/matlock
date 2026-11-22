@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "matlock-db",
+    "matlock-fs",
     "matlock-models",
 ]
 
@@ -234,6 +235,17 @@ requires-dist = [
     { name = "matlock-models", editable = "packages/matlock-models" },
     { name = "sqlite-vec", specifier = ">=0.1.6" },
 ]
+
+[[package]]
+name = "matlock-fs"
+version = "0.1.0"
+source = { editable = "packages/matlock-fs" }
+dependencies = [
+    { name = "matlock-models" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "matlock-models", editable = "packages/matlock-models" }]
 
 [[package]]
 name = "matlock-models"
