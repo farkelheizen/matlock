@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `matlock-vault` with authorized freshness-aware search, privacy disclosure gates, optimistic CRUD, and request budgets.
 - Add path-only ACL preauthorization so vault freshness checks can avoid opening definitively denied files.
 - Add the confined `matlock-fs` vault filesystem package with stable snapshots, complete-inventory reporting, atomic publication, and expected-version operations.
 - Mark the models, database, filesystem, text, and auth distributions as PEP 561 typed for downstream package checks.

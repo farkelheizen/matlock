@@ -89,10 +89,18 @@ class RepositoryTests(unittest.TestCase):
         second_chunk = chunk(second.path, 0, "solar flares")
         self.repository.replace_document(first, [first_chunk], [[1.0, 0.0]])
         self.repository.replace_document(second, [second_chunk], [[0.0, 1.0]])
+        self.repository.set_attributes(
+            "document", first.body_sha256, {"scan": {"status": "clean"}}
+        )
 
         with self.repository.read_snapshot() as snapshot:
             self.assertEqual(snapshot.document_paths(), ("first.md", "second.md"))
             self.assertEqual(snapshot.get_chunk(first_chunk.chunk_id), first_chunk)
+            self.assertEqual(snapshot.get_chunks_for_document(first.path), (first_chunk,))
+            self.assertEqual(
+                snapshot.get_attributes("document", first.body_sha256),
+                {"scan": {"status": "clean"}},
+            )
             self.assertEqual(snapshot.get_document("first.md"), first)
             fts = snapshot.search_candidates(
                 SearchRequest(query="lunar", mode="fts"), SearchChannel.FTS, None, 1
@@ -128,10 +136,21 @@ class RepositoryTests(unittest.TestCase):
             self.repository.replace_document(
                 changed, [chunk("first.md", 0, "new body")], [[1.0, 0.0]]
             )
+            self.repository.set_attributes(
+                "document", first.body_sha256, {"concurrent": True}
+            )
             self.assertEqual(snapshot.get_document("first.md"), first)
+            self.assertEqual(
+                snapshot.get_attributes("document", first.body_sha256),
+                {"scan": {"status": "clean"}},
+            )
 
         with self.repository.read_snapshot() as snapshot:
             self.assertEqual(snapshot.get_document("first.md"), changed)
+            self.assertEqual(
+                snapshot.get_attributes("document", first.body_sha256),
+                {"concurrent": True, "scan": {"status": "clean"}},
+            )
 
     def test_failed_chunk_replacement_rolls_back_last_good_document(self) -> None:
         original = doc("stable.md", "original", raw="original-raw")

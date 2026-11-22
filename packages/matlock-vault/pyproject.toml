@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "matlock-vault"
+version = "0.1.0"
+description = "Freshness-aware authorized vault services for Matlock 3"
+requires-python = ">=3.11"
+dependencies = [
+    "matlock-auth",
+    "matlock-db",
+    "matlock-fs",
+    "matlock-models",
+    "matlock-text",
+]
+
+[tool.uv.sources]
+matlock-auth = { workspace = true }
+matlock-db = { workspace = true }
+matlock-fs = { workspace = true }
+matlock-models = { workspace = true }
+matlock-text = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/matlock_vault"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/matlock_vault/py.typed" = "matlock_vault/py.typed"

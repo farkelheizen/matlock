@@ -10,7 +10,7 @@ import stat
 import struct
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from typing import Protocol, TypeVar
 
@@ -55,6 +55,10 @@ class IndexReadSnapshot(Protocol):
 
     def get_chunk(self, chunk_id: str) -> Chunk | None: ...
 
+    def get_chunks_for_document(self, path: str) -> tuple[Chunk, ...]: ...
+
+    def get_attributes(self, domain: str, sha256: str) -> JSONObject: ...
+
     def document_paths(self) -> tuple[str, ...]: ...
 
     def search_candidates(
@@ -81,7 +85,7 @@ class IndexRepository(Protocol):
         self, vault_id: str, *, explicit_legacy_confirmation: bool = False
     ) -> None: ...
 
-    def read_snapshot(self) -> Iterator[IndexReadSnapshot]: ...
+    def read_snapshot(self) -> AbstractContextManager[IndexReadSnapshot]: ...
 
     def replace_document(
         self,
@@ -843,6 +847,25 @@ class SQLiteReadSnapshot:
             (chunk_id,),
         ).fetchone()
         return None if row is None else _chunk_from_row(row)
+
+    def get_chunks_for_document(self, path: str) -> tuple[Chunk, ...]:
+        from matlock_models import canonical_relative_path
+
+        canonical_relative_path(path)
+        rows = self._connection.execute(
+            "SELECT chunk_id,source_path,ordinal,content,content_sha256 "
+            "FROM chunks WHERE source_path=? ORDER BY ordinal,chunk_id",
+            (path,),
+        ).fetchall()
+        return tuple(_chunk_from_row(row) for row in rows)
+
+    def get_attributes(self, domain: str, sha256: str) -> JSONObject:
+        _validate_attribute_key(domain, sha256)
+        row = self._connection.execute(
+            "SELECT attributes_json FROM content_attributes WHERE domain=? AND sha256=?",
+            (domain, sha256),
+        ).fetchone()
+        return {} if row is None else _decode_json_object(str(row[0]))
 
     def document_paths(self) -> tuple[str, ...]:
         rows = self._connection.execute(

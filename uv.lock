@@ -16,6 +16,7 @@ members = [
     "matlock-fs",
     "matlock-models",
     "matlock-text",
+    "matlock-vault",
 ]
 
 [manifest.dependency-groups]
@@ -792,6 +793,27 @@ requires-dist = [
     { name = "tokenizers", marker = "extra == 'embedding'", specifier = ">=0.20" },
 ]
 provides-extras = ["embedding"]
+
+[[package]]
+name = "matlock-vault"
+version = "0.1.0"
+source = { editable = "packages/matlock-vault" }
+dependencies = [
+    { name = "matlock-auth" },
+    { name = "matlock-db" },
+    { name = "matlock-fs" },
+    { name = "matlock-models" },
+    { name = "matlock-text" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "matlock-auth", editable = "packages/matlock-auth" },
+    { name = "matlock-db", editable = "packages/matlock-db" },
+    { name = "matlock-fs", editable = "packages/matlock-fs" },
+    { name = "matlock-models", editable = "packages/matlock-models" },
+    { name = "matlock-text", editable = "packages/matlock-text" },
+]
 
 [[package]]
 name = "mmh3"
