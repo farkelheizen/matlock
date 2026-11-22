@@ -84,6 +84,16 @@ class PolicySnapshot:
 
 
 def _rule_matches(rule: ACLRule, principal: Principal, resource: ResourceScope) -> bool:
+    if not _rule_matches_path(rule, principal, resource.path):
+        return False
+    if rule.content_type is not None and rule.content_type != resource.content_type:
+        return False
+    if rule.project is not None and rule.project != resource.project:
+        return False
+    return True
+
+
+def _rule_matches_path(rule: ACLRule, principal: Principal, path: str) -> bool:
     if rule.subject == "*":
         subject_matches = True
     elif rule.subject.startswith("user:"):
@@ -93,11 +103,7 @@ def _rule_matches(rule: ACLRule, principal: Principal, resource: ResourceScope) 
     if not subject_matches:
         return False
     if rule.path_prefix is not None and not (
-        resource.path == rule.path_prefix or resource.path.startswith(f"{rule.path_prefix}/")
+        path == rule.path_prefix or path.startswith(f"{rule.path_prefix}/")
     ):
-        return False
-    if rule.content_type is not None and rule.content_type != resource.content_type:
-        return False
-    if rule.project is not None and rule.project != resource.project:
         return False
     return True

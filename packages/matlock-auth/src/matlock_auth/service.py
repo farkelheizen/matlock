@@ -13,7 +13,7 @@ from .cache import BoundedTTLCache
 from .errors import InvalidToken, PolicyValidationError
 from .identity import PrincipalResolver
 from .oidc import OIDCVerifier
-from .policy import ACLRule, PolicySnapshot, RuleEffect, _rule_matches
+from .policy import ACLRule, PolicySnapshot, RuleEffect, _rule_matches, _rule_matches_path
 
 _IdentityCacheKey = tuple[str, str, str, int]
 _DecisionCacheKey = tuple[int, str, tuple[str, ...], Action, str, str | None, str | None]
@@ -172,6 +172,51 @@ class AuthService:
             cache_key, decision, self._decision_cache_ttl_seconds
         )
         return decision
+
+    def preauthorize_path(
+        self, principal: Principal, action: Action | str, path: str
+    ) -> PermissionDecision | None:
+        """Decide without content metadata, or return None when metadata is required."""
+        if not isinstance(principal, Principal):
+            raise TypeError("principal must be a Principal")
+        ResourceScope(path)
+        try:
+            resolved_action = Action(action)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("action is unsupported") from exc
+
+        required_actions = (
+            (Action.SEARCH, Action.READ)
+            if resolved_action is Action.SEARCH
+            else (resolved_action,)
+        )
+        snapshot = self.policy_snapshot
+        for required_action in required_actions:
+            matching = tuple(
+                rule
+                for rule in snapshot.rules
+                if required_action in rule.actions
+                and _rule_matches_path(rule, principal, path)
+            )
+            path_rules = tuple(
+                rule
+                for rule in matching
+                if rule.content_type is None and rule.project is None
+            )
+            if any(rule.effect is RuleEffect.DENY for rule in path_rules):
+                return PermissionDecision(
+                    False, resolved_action, snapshot.policy_version, "explicit_deny"
+                )
+            if not any(rule.effect is RuleEffect.ALLOW for rule in matching):
+                return PermissionDecision(
+                    False, resolved_action, snapshot.policy_version, "default_deny"
+                )
+            if any(
+                rule.content_type is not None or rule.project is not None
+                for rule in matching
+            ):
+                return None
+        return PermissionDecision(True, resolved_action, snapshot.policy_version)
 
     def replace_policy(self, rules: Iterable[ACLRule]) -> int:
         validated_rules = self._validated_rules(rules)

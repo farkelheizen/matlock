@@ -105,6 +105,60 @@ class PolicyTests(unittest.TestCase):
             self.auth.authorize(self.principal, Action.SEARCH, self.resource).allowed
         )
 
+    def test_path_preauthorization_defers_metadata_scopes(self) -> None:
+        default_denied = self.auth.preauthorize_path(
+            self.principal, Action.READ, self.resource.path
+        )
+        self.assertIsNotNone(default_denied)
+        assert default_denied is not None
+        self.assertEqual(default_denied.reason_code, "default_deny")
+        self.auth.replace_policy(
+            (
+                ACLRule(
+                    "role:reader",
+                    frozenset({Action.READ}),
+                    RuleEffect.ALLOW,
+                    path_prefix="docs",
+                ),
+                ACLRule(
+                    "role:reader",
+                    frozenset({Action.READ}),
+                    RuleEffect.DENY,
+                    path_prefix="docs/private",
+                ),
+            )
+        )
+        path_allowed = self.auth.preauthorize_path(
+            self.principal, Action.READ, self.resource.path
+        )
+        self.assertIsNotNone(path_allowed)
+        assert path_allowed is not None
+        self.assertTrue(path_allowed.allowed)
+        denied = self.auth.preauthorize_path(
+            self.principal, Action.READ, "docs/private/secret.md"
+        )
+        self.assertIsNotNone(denied)
+        assert denied is not None
+        self.assertFalse(denied.allowed)
+        self.assertEqual(denied.reason_code, "explicit_deny")
+
+        self.auth.replace_policy(
+            (
+                ACLRule(
+                    "role:reader",
+                    frozenset({Action.READ}),
+                    RuleEffect.ALLOW,
+                    path_prefix="docs",
+                    content_type="note",
+                ),
+            )
+        )
+        self.assertIsNone(
+            self.auth.preauthorize_path(
+                self.principal, Action.READ, self.resource.path
+            )
+        )
+
     def test_policy_replacement_cannot_reuse_old_cached_decision(self) -> None:
         allow = ACLRule("*", frozenset({Action.READ}), RuleEffect.ALLOW)
         self.auth.replace_policy((allow,))
