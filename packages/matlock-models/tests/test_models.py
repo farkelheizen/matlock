@@ -123,6 +123,12 @@ class DomainModelTests(unittest.TestCase):
                 effective_metadata={},
                 processing_fingerprint=_DIGEST,
             )
+        self.assertEqual(
+            SearchRequest(mode="vector", query_vector=(1.0, 0.0)).query_vector,
+            (1.0, 0.0),
+        )
+        with self.assertRaises(ValueError):
+            SearchRequest(mode="vector", query_vector=(float("inf"),))
 
     def test_document_metadata_is_detached_from_callers(self) -> None:
         metadata = {"tags": ["draft"]}

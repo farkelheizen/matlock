@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from matlock_db import (
+    BusyError,
+    DatabaseConfig,
+    RepositoryError,
+    SchemaMigrationRequired,
+    VaultBindingError,
+    initialize_repository,
+    open_repository,
+)
+from matlock_models import (
+    Chunk,
+    IndexedDocument,
+    LegacyDocumentBackfill,
+    SearchChannel,
+    SearchRequest,
+)
+
+
+def digest(value: str | bytes) -> str:
+    data = value if isinstance(value, bytes) else value.encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def doc(path: str, body: str, *, raw: str | None = None) -> IndexedDocument:
+    return IndexedDocument(
+        path=path,
+        raw_sha256=digest(raw if raw is not None else body),
+        body=body,
+        body_sha256=digest(body),
+        effective_metadata={"topic": path.split(".", 1)[0], "visible": True},
+        processing_fingerprint=digest("processing-v1"),
+        embedding_model="fake-model",
+        embedding_version="1",
+    )
+
+
+def chunk(path: str, ordinal: int, text: str, *, chunk_id: str | None = None) -> Chunk:
+    return Chunk(
+        chunk_id=chunk_id or f"{digest(f'{path}:{ordinal}')[:24]}",
+        source_path=path,
+        ordinal=ordinal,
+        text=text,
+        content_sha256=digest(text),
+    )
+
+
+class RepositoryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "index.sqlite3"
+        self.config = DatabaseConfig(
+            self.path,
+            "vault-test",
+            busy_timeout_ms=50,
+            vector_dimensions=2,
+            embedding_space="test-space",
+        )
+        self.repository = initialize_repository(self.config)
+
+    def tearDown(self) -> None:
+        self.repository.close()
+        self.temp.cleanup()
+
+    def test_initialize_wal_binding_and_schema_validation(self) -> None:
+        self.repository.validate()
+        self.assertEqual(self.repository.get_vault_id(), "vault-test")
+        connection = sqlite3.connect(self.path)
+        try:
+            self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        finally:
+            connection.close()
+        with self.assertRaises(VaultBindingError):
+            open_repository(DatabaseConfig(self.path, "another-vault"))
+
+    def test_upsert_atomicity_fts_vector_and_single_read_snapshot(self) -> None:
+        first = doc("first.md", "lunar note", raw="raw-first")
+        second = doc("second.md", "solar note", raw="raw-second")
+        first_chunk = chunk(first.path, 0, "lunar rocks")
+        second_chunk = chunk(second.path, 0, "solar flares")
+        self.repository.replace_document(first, [first_chunk], [[1.0, 0.0]])
+        self.repository.replace_document(second, [second_chunk], [[0.0, 1.0]])
+
+        with self.repository.read_snapshot() as snapshot:
+            self.assertEqual(snapshot.document_paths(), ("first.md", "second.md"))
+            self.assertEqual(snapshot.get_chunk(first_chunk.chunk_id), first_chunk)
+            self.assertEqual(snapshot.get_document("first.md"), first)
+            fts = snapshot.search_candidates(
+                SearchRequest(query="lunar", mode="fts"), SearchChannel.FTS, None, 1
+            )
+            self.assertEqual(fts.candidates[0].chunk, first_chunk)
+            vector = snapshot.search_candidates(
+                SearchRequest(
+                    mode="vector",
+                    query_vector=(1.0, 0.0),
+                    embedding_space="test-space",
+                ),
+                SearchChannel.VECTOR,
+                None,
+                1,
+            )
+            self.assertEqual(vector.candidates[0].chunk, first_chunk)
+            page = snapshot.search_candidates(
+                SearchRequest(mode="metadata"),
+                SearchChannel.METADATA,
+                None,
+                1,
+            )
+            self.assertIsNotNone(page.next_cursor)
+            next_page = snapshot.search_candidates(
+                SearchRequest(mode="metadata"),
+                SearchChannel.METADATA,
+                page.next_cursor,
+                1,
+            )
+            self.assertEqual(next_page.candidates[0].document.path, "second.md")
+
+            changed = doc("first.md", "new body", raw="raw-new")
+            self.repository.replace_document(
+                changed, [chunk("first.md", 0, "new body")], [[1.0, 0.0]]
+            )
+            self.assertEqual(snapshot.get_document("first.md"), first)
+
+        with self.repository.read_snapshot() as snapshot:
+            self.assertEqual(snapshot.get_document("first.md"), changed)
+
+    def test_failed_chunk_replacement_rolls_back_last_good_document(self) -> None:
+        original = doc("stable.md", "original", raw="original-raw")
+        original_chunk = chunk("stable.md", 0, "original")
+        self.repository.replace_document(original, [original_chunk], [[1.0, 1.0]])
+        other = doc("other.md", "other", raw="other-raw")
+        self.repository.replace_document(
+            other, [chunk("other.md", 0, "other", chunk_id="shared-id")], [[0.0, 1.0]]
+        )
+        replacement = doc("stable.md", "replacement", raw="replacement-raw")
+        duplicated = chunk("stable.md", 0, "replacement", chunk_id="shared-id")
+        second = chunk("stable.md", 1, "other", chunk_id="second-id")
+        with self.assertRaises(RepositoryError):
+            self.repository.replace_document(
+                replacement, [duplicated, second], [[1.0, 0.0], [0.0, 1.0]]
+            )
+        with self.repository.read_snapshot() as snapshot:
+            self.assertEqual(snapshot.get_document("stable.md"), original)
+            self.assertEqual(snapshot.get_chunk(original_chunk.chunk_id), original_chunk)
+        with self.assertRaises(ValueError):
+            self.repository.replace_document(replacement, [chunk("stable.md", 0, "x")], [])
+
+    def test_content_attributes_merge_and_fingerprint_reset_preserve_other_namespaces(self) -> None:
+        body = "scannable"
+        body_hash = digest(body)
+        self.repository.set_attributes(
+            "document",
+            body_hash,
+            {"secret_scan": {"fingerprint": digest("scan"), "status": "clean"}},
+        )
+        self.repository.set_attributes("document", body_hash, {"custom": {"score": 3}})
+        attrs = self.repository.get_attributes("document", body_hash)
+        self.assertIn("secret_scan", attrs)
+        self.assertIn("custom", attrs)
+        self.assertEqual(
+            self.repository.unscanned_content("document", digest("scan"), 10), ()
+        )
+        selector = {"domain": "document", "fingerprint": digest("scan")}
+        self.assertEqual(self.repository.reset_scan_results(selector, dry_run=True), 1)
+        self.assertIn("secret_scan", self.repository.get_attributes("document", body_hash))
+        self.assertEqual(self.repository.reset_scan_results(selector), 1)
+        attrs = self.repository.get_attributes("document", body_hash)
+        self.assertNotIn("secret_scan", attrs)
+        self.assertIn("custom", attrs)
+
+    def test_pruning_requires_complete_inventory(self) -> None:
+        document = doc("gone.md", "body")
+        self.repository.replace_document(document, [])
+        with self.assertRaises(ValueError):
+            self.repository.remove_missing_documents(set(), inventory_complete=False)
+        self.assertEqual(
+            self.repository.remove_missing_documents(set(), inventory_complete=True), 1
+        )
+
+    def test_busy_retries_exhaust_and_recover_after_writer_releases(self) -> None:
+        blocker = sqlite3.connect(self.path, isolation_level=None)
+        blocker.execute("BEGIN IMMEDIATE")
+        try:
+            with self.assertRaises(BusyError):
+                self.repository.set_attributes("document", digest("body"), {"k": "v"})
+        finally:
+            blocker.rollback()
+            blocker.close()
+        self.repository.set_attributes("document", digest("body"), {"k": "v"})
+
+    def test_busy_retry_succeeds_after_writer_releases_lock(self) -> None:
+        blocker = sqlite3.connect(
+            self.path, isolation_level=None, check_same_thread=False
+        )
+        blocker.execute("BEGIN IMMEDIATE")
+
+        def release() -> None:
+            time.sleep(0.06)
+            blocker.rollback()
+
+        releaser = threading.Thread(target=release)
+        releaser.start()
+        try:
+            self.repository.set_attributes("document", digest("body"), {"retried": True})
+        finally:
+            releaser.join(timeout=2)
+            blocker.close()
+        self.assertEqual(
+            self.repository.get_attributes("document", digest("body")),
+            {"retried": True},
+        )
+
+    def test_supported_legacy_migration_requires_complete_verified_backfills(self) -> None:
+        self.repository.close()
+        legacy_path = Path(self.temp.name) / "legacy.sqlite3"
+        raw = b"---\ntitle: legacy\n---\nbody"
+        body = "body"
+        chunk_text = "legacy chunk"
+        connection = sqlite3.connect(legacy_path)
+        try:
+            connection.executescript(
+                """
+                CREATE TABLE database_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE source_documents(
+                    path TEXT PRIMARY KEY,sha256 TEXT NOT NULL,
+                    processing_fingerprint TEXT NOT NULL,metadata_json TEXT NOT NULL,
+                    embedding_model TEXT,embedding_version TEXT,ingested_at TEXT NOT NULL
+                );
+                CREATE TABLE chunks(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,chunk_id TEXT NOT NULL UNIQUE,
+                    source_path TEXT NOT NULL,ordinal INTEGER NOT NULL,content TEXT NOT NULL,
+                    UNIQUE(source_path,ordinal)
+                );
+                CREATE VIRTUAL TABLE chunks_fts USING fts5(chunk_id UNINDEXED,content);
+                INSERT INTO database_metadata VALUES('schema_version','1');
+                """
+            )
+            connection.execute(
+                "INSERT INTO source_documents VALUES(?,?,?,?,?,?,?)",
+                (
+                    "legacy.md",
+                    digest(raw),
+                    digest("process"),
+                    '{"title":"legacy"}',
+                    None,
+                    None,
+                    "now",
+                ),
+            )
+            connection.execute(
+                "INSERT INTO chunks(chunk_id,source_path,ordinal,content) VALUES(?,?,?,?)",
+                ("legacy-chunk", "legacy.md", 0, chunk_text),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        legacy_config = DatabaseConfig(legacy_path, "legacy-vault")
+        repository = open_repository(legacy_config)
+        self.assertIsNone(repository.get_vault_id())
+        with self.assertRaises(SchemaMigrationRequired):
+            repository.validate()
+        with self.assertRaises(ValueError):
+            repository.migrate_legacy_schema([])
+        connection = sqlite3.connect(legacy_path)
+        try:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT value FROM database_metadata WHERE key='schema_version'"
+                ).fetchone()[0],
+                "1",
+            )
+        finally:
+            connection.close()
+
+        backfill = LegacyDocumentBackfill(
+            "legacy.md",
+            digest(raw),
+            body,
+            digest(body),
+            (digest(chunk_text),),
+        )
+        repository.migrate_legacy_schema([backfill])
+        with self.assertRaises(VaultBindingError):
+            repository.validate()
+        with self.assertRaises(VaultBindingError):
+            repository.bind_vault_id("legacy-vault")
+        repository.bind_vault_id("legacy-vault", explicit_legacy_confirmation=True)
+        repository.validate()
+        with repository.read_snapshot() as snapshot:
+            self.assertEqual(snapshot.get_document("legacy.md").body, body)
+            self.assertEqual(snapshot.get_chunk("legacy-chunk").content_sha256, digest(chunk_text))
+        repository.close()
+
+    def test_schema_binding_cannot_be_replaced(self) -> None:
+        with self.assertRaises(VaultBindingError):
+            self.repository.bind_vault_id("different-vault", explicit_legacy_confirmation=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

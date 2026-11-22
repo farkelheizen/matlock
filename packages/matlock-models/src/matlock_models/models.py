@@ -154,6 +154,8 @@ class SearchRequest:
     limit: int = 20
     offset: int = 0
     cursor: str | None = None
+    query_vector: tuple[float, ...] | None = None
+    embedding_space: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.query, str):
@@ -165,6 +167,19 @@ class SearchRequest:
         if isinstance(self.offset, bool) or not isinstance(self.offset, int) or self.offset < 0:
             raise ValueError("offset must be a non-negative integer")
         _optional_string(self.cursor, "cursor")
+        _optional_string(self.embedding_space, "embedding_space")
+        if self.query_vector is not None:
+            vector = tuple(self.query_vector)
+            if not vector or any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                for value in vector
+            ):
+                raise ValueError("query_vector must contain finite numeric values")
+            if not any(vector):
+                raise ValueError("query_vector must be non-zero")
+            object.__setattr__(self, "query_vector", vector)
         object.__setattr__(self, "metadata_filters", json_object_copy(self.metadata_filters))
         object.__setattr__(self, "attribute_filters", json_object_copy(self.attribute_filters))
 
