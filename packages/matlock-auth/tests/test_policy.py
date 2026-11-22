@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import unittest
+
+from matlock_auth import (
+    ACLRule,
+    AuthService,
+    OIDCConfig,
+    OIDCVerifier,
+    PrincipalResolver,
+    RuleEffect,
+)
+from matlock_models import Action, Principal, ResourceScope
+
+
+class PolicyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        config = OIDCConfig(
+            issuer="https://accounts.google.com",
+            audience="matlock-test-client",
+            jwks_uri="https://www.googleapis.com/oauth2/v3/certs",
+        )
+        self.auth = AuthService(
+            OIDCVerifier(config),
+            PrincipalResolver({"alice@example.com": {"reader"}}),
+        )
+        self.principal = Principal(
+            user_name="alice@example.com",
+            issuer="https://accounts.google.com",
+            roles=frozenset({"reader"}),
+        )
+        self.resource = ResourceScope("docs/guide.md", "note", "alpha")
+
+    def test_default_deny_and_explicit_deny_precedence(self) -> None:
+        self.assertFalse(
+            self.auth.authorize(self.principal, Action.READ, self.resource).allowed
+        )
+        self.auth.replace_policy(
+            (
+                ACLRule(
+                    "role:reader",
+                    frozenset({Action.READ}),
+                    RuleEffect.ALLOW,
+                    path_prefix="docs",
+                ),
+                ACLRule(
+                    "user:alice@example.com",
+                    frozenset({Action.READ}),
+                    RuleEffect.DENY,
+                    path_prefix="docs/private",
+                ),
+            )
+        )
+        self.assertTrue(
+            self.auth.authorize(self.principal, Action.READ, self.resource).allowed
+        )
+        private_resource = ResourceScope("docs/private/secret.md", "note", "alpha")
+        denied = self.auth.authorize(self.principal, Action.READ, private_resource)
+        self.assertFalse(denied.allowed)
+        self.assertEqual(denied.reason_code, "explicit_deny")
+
+    def test_scope_predicates_use_path_boundaries_and_resource_metadata(self) -> None:
+        self.auth.replace_policy(
+            (
+                ACLRule(
+                    "role:reader",
+                    frozenset({Action.READ}),
+                    RuleEffect.ALLOW,
+                    path_prefix="docs",
+                    content_type="note",
+                    project="alpha",
+                ),
+            )
+        )
+        self.assertTrue(
+            self.auth.authorize(self.principal, Action.READ, self.resource).allowed
+        )
+        for resource in (
+            ResourceScope("docs-extra/file.md", "note", "alpha"),
+            ResourceScope("docs/file.md", "pdf", "alpha"),
+            ResourceScope("docs/file.md", "note", "beta"),
+        ):
+            with self.subTest(resource=resource):
+                self.assertFalse(
+                    self.auth.authorize(self.principal, Action.READ, resource).allowed
+                )
+
+    def test_search_requires_both_search_and_read(self) -> None:
+        self.auth.replace_policy(
+            (ACLRule("*", frozenset({Action.SEARCH}), RuleEffect.ALLOW),)
+        )
+        decision = self.auth.authorize(self.principal, Action.SEARCH, self.resource)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason_code, "default_deny")
+        self.auth.replace_policy(
+            (
+                ACLRule(
+                    "*",
+                    frozenset({Action.SEARCH, Action.READ}),
+                    RuleEffect.ALLOW,
+                ),
+            )
+        )
+        self.assertTrue(
+            self.auth.authorize(self.principal, Action.SEARCH, self.resource).allowed
+        )
+
+    def test_policy_replacement_cannot_reuse_old_cached_decision(self) -> None:
+        allow = ACLRule("*", frozenset({Action.READ}), RuleEffect.ALLOW)
+        self.auth.replace_policy((allow,))
+        first = self.auth.authorize(self.principal, Action.READ, self.resource)
+        next_version = self.auth.replace_policy(())
+        second = self.auth.authorize(self.principal, Action.READ, self.resource)
+        self.assertTrue(first.allowed)
+        self.assertFalse(second.allowed)
+        self.assertEqual(second.policy_version, next_version)
+
+    def test_rules_reject_invalid_subjects_actions_and_scopes(self) -> None:
+        with self.assertRaises(ValueError):
+            ACLRule("team:reader", frozenset({Action.READ}), RuleEffect.ALLOW)
+        with self.assertRaises(ValueError):
+            ACLRule("role:reader", frozenset(), RuleEffect.ALLOW)
+        with self.assertRaises(ValueError):
+            ACLRule("role:reader", frozenset({Action.READ}), RuleEffect.ALLOW, "../private")
+
+
+if __name__ == "__main__":
+    unittest.main()
