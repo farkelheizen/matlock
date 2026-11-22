@@ -27,7 +27,7 @@ from matlock_models import (
     ResourceScope,
     SearchRequest,
 )
-from matlock_text import parse_markdown, serialize_markdown
+from matlock_text import Embedder, KeywordTokenizer, Tokenizer, parse_markdown, serialize_markdown
 from matlock_vault import (
     AccessDenied,
     DocumentNotFound,
@@ -61,6 +61,21 @@ class CountingVaultFS(VaultFS):
         return super().read_file(path, max_bytes)
 
 
+class QueryEmbedder:
+    model_name = "fake-model"
+    version = "fake-version"
+    dimensions = 2
+    max_input_tokens = 512
+    tokenizer: Tokenizer = KeywordTokenizer()
+
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    def embed(self, texts: list[str]) -> list[tuple[float, ...]]:
+        self.queries.extend(texts)
+        return [(1.0, 0.0) for _ in texts]
+
+
 class VaultTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -83,6 +98,8 @@ class VaultTests(unittest.TestCase):
         auth_service: AuthService | None = None,
         freshness_budget: FreshnessBudget | None = None,
         disclosure_policy: ScanDisclosurePolicy | None = None,
+        query_embedder: Embedder | None = None,
+        embedding_space: str | None = None,
         read_sanitize_hook: ReadSanitizeHook | None = None,
         attribute_filter_allowlist: dict[str, tuple[str, ...]] | None = None,
         metadata_merge_hook: MetadataMergeHook | None = None,
@@ -93,6 +110,8 @@ class VaultTests(unittest.TestCase):
             _PROCESSING_FINGERPRINT,
             auth_service,
             trusted_local=auth_service is None,
+            query_embedder=query_embedder,
+            embedding_space=embedding_space,
             freshness_budget=freshness_budget,
             disclosure_policy=disclosure_policy,
             read_sanitize_hook=read_sanitize_hook,
@@ -579,6 +598,31 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(result.candidates[0].document.path, expected.path)
         self.assertEqual(result.candidates[0].rank, 1)
         self.assertAlmostEqual(result.candidates[0].score, 2 / 61)
+
+    def test_semantic_and_hybrid_queries_use_the_configured_embedder(self) -> None:
+        self.repository.close()
+        self.repository = initialize_repository(
+            DatabaseConfig(
+                Path(self.temp.name) / "query-index.sqlite3",
+                "vault-test",
+                vector_dimensions=2,
+                embedding_space="demo-space",
+            )
+        )
+        embedder = QueryEmbedder()
+        self.service = self.make_service(
+            query_embedder=embedder,
+            embedding_space="demo-space",
+        )
+        self.add_document("a.md", "shared match", {}, (1.0, 0.0))
+        self.add_document("b.md", "shared match", {}, (0.0, 1.0))
+
+        semantic = self.service.search(SearchRequest(query="semantic phrase", mode="semantic"))
+        hybrid = self.service.search(SearchRequest(query="shared", mode="hybrid"))
+
+        self.assertEqual(semantic.candidates[0].document.path, "a.md")
+        self.assertEqual(hybrid.candidates[0].document.path, "a.md")
+        self.assertEqual(embedder.queries, ["semantic phrase", "shared"])
 
 
 if __name__ == "__main__":

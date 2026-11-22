@@ -11,7 +11,7 @@ from matlock_models import Action, PermissionDecision, Principal, ResourceScope
 
 from .cache import BoundedTTLCache
 from .errors import InvalidToken, PolicyValidationError
-from .identity import PrincipalResolver
+from .identity import PrincipalResolver, VerifiedIdentity
 from .oidc import OIDCVerifier
 from .policy import ACLRule, PolicySnapshot, RuleEffect, _rule_matches, _rule_matches_path
 
@@ -41,12 +41,12 @@ class AuthService:
         initial_rules = self._validated_rules(rules)
         self._verifier = verifier
         self._principal_resolver = principal_resolver
-        self._identity_cache: BoundedTTLCache[_IdentityCacheKey, Principal] = (
-            BoundedTTLCache(verifier.config.identity_cache_capacity, monotonic_clock)
+        self._identity_cache: BoundedTTLCache[_IdentityCacheKey, Principal] = BoundedTTLCache(
+            verifier.config.identity_cache_capacity, monotonic_clock
         )
-        self._decision_cache: BoundedTTLCache[
-            _DecisionCacheKey, PermissionDecision
-        ] = BoundedTTLCache(decision_cache_capacity, monotonic_clock)
+        self._decision_cache: BoundedTTLCache[_DecisionCacheKey, PermissionDecision] = (
+            BoundedTTLCache(decision_cache_capacity, monotonic_clock)
+        )
         self._decision_cache_ttl_seconds = float(decision_cache_ttl_seconds)
         self._wall_clock = wall_clock
         self._policy_lock = RLock()
@@ -115,6 +115,18 @@ class AuthService:
             self._identity_cache.put(cache_key, principal, ttl)
         return principal
 
+    def resolve_verified_identity(self, identity: VerifiedIdentity) -> Principal:
+        """Resolve roles for an identity already verified by a trusted provider."""
+        if not isinstance(identity, VerifiedIdentity):
+            raise TypeError("identity must be a VerifiedIdentity")
+        now = self._wall_clock()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise RuntimeError("authentication clock must return an aware datetime")
+        if identity.expires_at <= now:
+            raise InvalidToken("verified identity has expired")
+        principal, _ = self._principal_resolver.resolve_versioned(identity)
+        return principal
+
     def authorize(
         self, principal: Principal, action: Action | str, resource: ResourceScope
     ) -> PermissionDecision:
@@ -141,9 +153,7 @@ class AuthService:
             return cached
 
         required_actions = (
-            (Action.SEARCH, Action.READ)
-            if resolved_action is Action.SEARCH
-            else (resolved_action,)
+            (Action.SEARCH, Action.READ) if resolved_action is Action.SEARCH else (resolved_action,)
         )
         reason_code: str | None = None
         allowed = True
@@ -151,8 +161,7 @@ class AuthService:
             matching_rules = tuple(
                 rule
                 for rule in snapshot.rules
-                if required_action in rule.actions
-                and _rule_matches(rule, principal, resource)
+                if required_action in rule.actions and _rule_matches(rule, principal, resource)
             )
             if any(rule.effect is RuleEffect.DENY for rule in matching_rules):
                 allowed = False
@@ -168,9 +177,7 @@ class AuthService:
             policy_version=snapshot.policy_version,
             reason_code=reason_code,
         )
-        self._decision_cache.put(
-            cache_key, decision, self._decision_cache_ttl_seconds
-        )
+        self._decision_cache.put(cache_key, decision, self._decision_cache_ttl_seconds)
         return decision
 
     def preauthorize_path(
@@ -186,22 +193,17 @@ class AuthService:
             raise ValueError("action is unsupported") from exc
 
         required_actions = (
-            (Action.SEARCH, Action.READ)
-            if resolved_action is Action.SEARCH
-            else (resolved_action,)
+            (Action.SEARCH, Action.READ) if resolved_action is Action.SEARCH else (resolved_action,)
         )
         snapshot = self.policy_snapshot
         for required_action in required_actions:
             matching = tuple(
                 rule
                 for rule in snapshot.rules
-                if required_action in rule.actions
-                and _rule_matches_path(rule, principal, path)
+                if required_action in rule.actions and _rule_matches_path(rule, principal, path)
             )
             path_rules = tuple(
-                rule
-                for rule in matching
-                if rule.content_type is None and rule.project is None
+                rule for rule in matching if rule.content_type is None and rule.project is None
             )
             if any(rule.effect is RuleEffect.DENY for rule in path_rules):
                 return PermissionDecision(
@@ -211,10 +213,7 @@ class AuthService:
                 return PermissionDecision(
                     False, resolved_action, snapshot.policy_version, "default_deny"
                 )
-            if any(
-                rule.content_type is not None or rule.project is not None
-                for rule in matching
-            ):
+            if any(rule.content_type is not None or rule.project is not None for rule in matching):
                 return None
         return PermissionDecision(True, resolved_action, snapshot.policy_version)
 
@@ -225,9 +224,7 @@ class AuthService:
             self._policy_snapshot = PolicySnapshot(version, validated_rules)
         return version
 
-    def replace_principal_mappings(
-        self, user_roles: Mapping[str, Iterable[str]]
-    ) -> int:
+    def replace_principal_mappings(self, user_roles: Mapping[str, Iterable[str]]) -> int:
         version = self._principal_resolver.replace_mappings(user_roles)
         self._identity_cache.clear()
         return version

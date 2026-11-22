@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `matlock-mcp` with verified Google OAuth, bounded loopback HTTP transport, request controls, and vault-backed tools.
+- Add vault-owned query embedding for semantic and hybrid search without moving search logic into MCP.
 - Add `matlock-scan` with asynchronous content-addressed evaluation, fail-closed scan states, ordered hooks, and bounded namespaced attributes.
 - Add `matlock-ingest` with shared one-shot/watch processing, complete-inventory reconciliation, retries, and legacy backfill.
 - Add atomic selected-namespace replacement and cursor-paginated scan content enumeration to `matlock-db`.

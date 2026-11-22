@@ -37,7 +37,15 @@ from matlock_models import (
     canonical_sha256,
     json_object_copy,
 )
-from matlock_text import TextConfig, TextError, parse_markdown, serialize_markdown
+from matlock_text import (
+    Embedder,
+    EmbeddingError,
+    TextConfig,
+    TextError,
+    embed_query,
+    parse_markdown,
+    serialize_markdown,
+)
 
 from .errors import (
     AccessDenied,
@@ -85,6 +93,8 @@ class VaultService:
         *,
         trusted_local: bool = False,
         text_config: TextConfig | None = None,
+        query_embedder: Embedder | None = None,
+        embedding_space: str | None = None,
         freshness_budget: FreshnessBudget | None = None,
         disclosure_policy: ScanDisclosurePolicy | None = None,
         attribute_filter_allowlist: Mapping[str, Iterable[str]] | None = None,
@@ -104,6 +114,16 @@ class VaultService:
         self.auth_service = auth_service
         self.trusted_local = trusted_local
         self.text_config = text_config
+        if query_embedder is not None and (
+            not isinstance(embedding_space, str) or not embedding_space.strip()
+        ):
+            raise VaultConfigurationError("query embedding requires a configured embedding_space")
+        if embedding_space is not None and (
+            not isinstance(embedding_space, str) or not embedding_space.strip()
+        ):
+            raise VaultConfigurationError("embedding_space must be a non-empty string")
+        self.query_embedder = query_embedder
+        self.embedding_space = embedding_space
         configured_budget = FreshnessBudget() if freshness_budget is None else freshness_budget
         self._freshness_limits = (
             configured_budget.max_bytes,
@@ -497,7 +517,22 @@ class VaultService:
         if request.limit > _MAX_LIMIT:
             raise ValueError(f"limit must not exceed {_MAX_LIMIT}")
         self._validate_attribute_filters(request.attribute_filters)
-        normalized_request = replace(request, offset=0, cursor=None)
+        search_request = request
+        if request.mode in ("semantic", "hybrid") and request.query_vector is None:
+            if self.query_embedder is None or self.embedding_space is None:
+                raise VaultConfigurationError(
+                    "semantic search requires a query embedder and embedding_space"
+                )
+            try:
+                vector = embed_query(self.query_embedder, request.query)
+            except EmbeddingError as exc:
+                raise VaultError("query embedding failed") from exc
+            search_request = replace(
+                request,
+                query_vector=vector,
+                embedding_space=self.embedding_space,
+            )
+        normalized_request = replace(search_request, offset=0, cursor=None)
         fingerprint = self._cursor_fingerprint("search", asdict(normalized_request), principal)
         offset = self._request_offset(request.offset, request.cursor, fingerprint)
         budget = self._new_budget()
