@@ -20,8 +20,10 @@ from matlock_models import (
     Chunk,
     IndexedDocument,
     JSONObject,
+    LegacyBackfillTarget,
     LegacyDocumentBackfill,
     ScanItem,
+    ScanStatus,
     SearchCandidate,
     SearchChannel,
     SearchRequest,
@@ -85,6 +87,8 @@ class IndexRepository(Protocol):
         self, vault_id: str, *, explicit_legacy_confirmation: bool = False
     ) -> None: ...
 
+    def legacy_backfill_targets(self) -> tuple[LegacyBackfillTarget, ...]: ...
+
     def read_snapshot(self) -> AbstractContextManager[IndexReadSnapshot]: ...
 
     def replace_document(
@@ -106,8 +110,22 @@ class IndexRepository(Protocol):
         self, domain: str, sha256: str, values: Mapping[str, object]
     ) -> None: ...
 
+    def replace_attributes(
+        self,
+        domain: str,
+        sha256: str,
+        values: Mapping[str, object],
+        *,
+        namespaces: Sequence[str],
+    ) -> None: ...
+
     def unscanned_content(
-        self, domain: str, scan_fingerprint: str, limit: int
+        self,
+        domain: str,
+        scan_fingerprint: str,
+        limit: int,
+        *,
+        after_sha256: str | None = None,
     ) -> tuple[ScanItem, ...]: ...
 
     def reset_scan_results(
@@ -172,6 +190,41 @@ class SQLiteIndexRepository:
             ).fetchone()
             return None if row is None else str(row[0])
         finally:
+            connection.close()
+
+    def legacy_backfill_targets(self) -> tuple[LegacyBackfillTarget, ...]:
+        self._ensure_open()
+        connection = self._connect(readonly=True)
+        try:
+            connection.execute("BEGIN")
+            version = schema_version(connection)
+            if version not in LEGACY_SCHEMA_VERSIONS:
+                raise SchemaError("Database is not using a supported legacy schema")
+            validate_legacy_shape(connection, version)
+            if version != "1":
+                return ()
+            rows = connection.execute(
+                "SELECT path,sha256 FROM source_documents ORDER BY path"
+            ).fetchall()
+            chunk_hashes: dict[str, list[str]] = {}
+            for row in connection.execute(
+                "SELECT source_path,ordinal,content FROM chunks ORDER BY source_path,ordinal"
+            ):
+                path = str(row["source_path"])
+                chunk_hashes.setdefault(path, []).append(_text_sha256(str(row["content"])))
+            return tuple(
+                LegacyBackfillTarget(
+                    str(row["path"]),
+                    str(row["sha256"]),
+                    tuple(chunk_hashes.get(str(row["path"]), ())),
+                )
+                for row in rows
+            )
+        except sqlite3.Error as exc:
+            raise RepositoryError("Unable to read legacy migration targets") from exc
+        finally:
+            if connection.in_transaction:
+                connection.rollback()
             connection.close()
 
     def bind_vault_id(
@@ -440,31 +493,95 @@ class SQLiteIndexRepository:
 
         self._write(set_value)
 
+    def replace_attributes(
+        self,
+        domain: str,
+        sha256: str,
+        values: Mapping[str, object],
+        *,
+        namespaces: Sequence[str],
+    ) -> None:
+        self._ensure_operational()
+        _validate_attribute_key(domain, sha256)
+        normalized = json_object_copy(values)
+        replaced_namespaces = tuple(namespaces)
+        if (
+            not replaced_namespaces
+            or any(
+                not isinstance(namespace, str)
+                or _FIELD_PART.fullmatch(namespace) is None
+                for namespace in replaced_namespaces
+            )
+        ):
+            raise ValueError("namespaces must be unique simple identifiers")
+        if len(set(replaced_namespaces)) != len(replaced_namespaces):
+            raise ValueError("namespaces must be unique simple identifiers")
+        if not set(normalized).issubset(replaced_namespaces):
+            raise ValueError("values may only write namespaces being replaced")
+        timestamp = _now()
+
+        def replace(connection: sqlite3.Connection) -> None:
+            row = connection.execute(
+                "SELECT attributes_json FROM content_attributes WHERE domain=? AND sha256=?",
+                (domain, sha256),
+            ).fetchone()
+            current = {} if row is None else _decode_json_object(str(row[0]))
+            for namespace in replaced_namespaces:
+                current.pop(namespace, None)
+            current.update(normalized)
+            if not current:
+                connection.execute(
+                    "DELETE FROM content_attributes WHERE domain=? AND sha256=?",
+                    (domain, sha256),
+                )
+                return
+            connection.execute(
+                """
+                INSERT INTO content_attributes(domain,sha256,attributes_json,updated_at)
+                VALUES(?,?,?,?)
+                ON CONFLICT(domain,sha256) DO UPDATE SET
+                    attributes_json=excluded.attributes_json,
+                    updated_at=excluded.updated_at
+                """,
+                (domain, sha256, _encode_json(current), timestamp),
+            )
+
+        self._write(replace)
+
     def unscanned_content(
-        self, domain: str, scan_fingerprint: str, limit: int
+        self,
+        domain: str,
+        scan_fingerprint: str,
+        limit: int,
+        *,
+        after_sha256: str | None = None,
     ) -> tuple[ScanItem, ...]:
         self._ensure_operational()
         _validate_domain(domain)
         _validate_sha256(scan_fingerprint)
+        if after_sha256 is not None:
+            _validate_sha256(after_sha256)
         _positive_limit(limit)
         connection = self._connect(readonly=True)
         try:
             self._validate_current(connection)
             if domain == "document":
-                rows = connection.execute(
-                    """
-                    SELECT DISTINCT d.body_sha256 AS sha256,d.body AS content
-                    FROM source_documents d
-                    ORDER BY d.body_sha256
-                    """
+                query = (
+                    "SELECT DISTINCT d.body_sha256 AS sha256,d.body AS content "
+                    "FROM source_documents d"
                 )
+                column = "d.body_sha256"
             else:
-                rows = connection.execute(
-                    """
-                    SELECT DISTINCT c.content_sha256 AS sha256,c.content AS content
-                    FROM chunks c ORDER BY c.content_sha256
-                    """
+                query = (
+                    "SELECT DISTINCT c.content_sha256 AS sha256,c.content AS content "
+                    "FROM chunks c"
                 )
+                column = "c.content_sha256"
+            params: tuple[str, ...] = ()
+            if after_sha256 is not None:
+                query += f" WHERE {column}>?"
+                params = (after_sha256,)
+            rows = connection.execute(query + f" ORDER BY {column}", params)
             result: list[ScanItem] = []
             for row in rows:
                 digest = str(row["sha256"])
@@ -493,13 +610,15 @@ class SQLiteIndexRepository:
     ) -> int:
         self._ensure_operational()
         normalized = json_object_copy(selector)
-        allowed = {"domain", "sha256", "fingerprint", "namespace"}
+        allowed = {"domain", "sha256", "fingerprint", "namespace", "status", "risk"}
         if not normalized or set(normalized) - allowed:
             raise ValueError("scan reset selector has unsupported or missing fields")
         domain = normalized.get("domain")
         digest = normalized.get("sha256")
         fingerprint = normalized.get("fingerprint")
         namespace = normalized.get("namespace", "secret_scan")
+        status = normalized.get("status")
+        risk = normalized.get("risk")
         if domain is not None:
             _validate_domain(str(domain))
         if digest is not None:
@@ -508,6 +627,14 @@ class SQLiteIndexRepository:
             _validate_sha256(str(fingerprint))
         if not isinstance(namespace, str) or _FIELD_PART.fullmatch(namespace) is None:
             raise ValueError("namespace must be a simple identifier")
+        if status is not None and (
+            not isinstance(status, str) or status not in {item.value for item in ScanStatus}
+        ):
+            raise ValueError("status is not a supported scan status")
+        if "risk" in normalized and (
+            isinstance(risk, bool) or not isinstance(risk, int) or risk < 0
+        ):
+            raise ValueError("risk must be a non-negative integer")
         if not isinstance(dry_run, bool):
             raise ValueError("dry_run must be a bool")
 
@@ -532,6 +659,10 @@ class SQLiteIndexRepository:
                 if not isinstance(scan, dict):
                     continue
                 if fingerprint is not None and scan.get("fingerprint") != fingerprint:
+                    continue
+                if status is not None and scan.get("status") != status:
+                    continue
+                if "risk" in normalized and scan.get("risk") != risk:
                     continue
                 matching.append((str(row["domain"]), str(row["sha256"]), attributes))
             if not dry_run:

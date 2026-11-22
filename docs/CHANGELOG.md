@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `matlock-scan` with asynchronous content-addressed evaluation, fail-closed scan states, ordered hooks, and bounded namespaced attributes.
+- Add `matlock-ingest` with shared one-shot/watch processing, complete-inventory reconciliation, retries, and legacy backfill.
+- Add atomic selected-namespace replacement and cursor-paginated scan content enumeration to `matlock-db`.
 - Add `matlock-vault` with authorized freshness-aware search, privacy disclosure gates, optimistic CRUD, and request budgets.
 - Add path-only ACL preauthorization so vault freshness checks can avoid opening definitively denied files.
 - Add the confined `matlock-fs` vault filesystem package with stable snapshots, complete-inventory reporting, atomic publication, and expected-version operations.

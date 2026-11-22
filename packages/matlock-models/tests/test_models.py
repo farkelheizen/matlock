@@ -10,6 +10,7 @@ from matlock_models import (
     FileIdentity,
     FileSnapshot,
     IndexedDocument,
+    LegacyBackfillTarget,
     ModelValidationError,
     ParsedDocument,
     PermissionDecision,
@@ -60,6 +61,14 @@ class PathAndJSONTests(unittest.TestCase):
 
 
 class DomainModelTests(unittest.TestCase):
+    def test_legacy_backfill_target_validates_source_and_chunk_hashes(self) -> None:
+        target = LegacyBackfillTarget("legacy.md", _DIGEST, (_DIGEST,))
+        self.assertEqual(target.chunk_sha256s, (_DIGEST,))
+        with self.assertRaises(ModelValidationError):
+            LegacyBackfillTarget("../legacy.md", _DIGEST)
+        with self.assertRaises(ModelValidationError):
+            LegacyBackfillTarget("legacy.md", _DIGEST, ("not-a-hash",))
+
     def test_principal_roles_are_immutable_and_expiry_must_be_aware(self) -> None:
         principal = Principal(
             user_name="alice@example.test",

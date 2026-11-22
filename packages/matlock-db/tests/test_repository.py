@@ -20,6 +20,7 @@ from matlock_db import (
 from matlock_models import (
     Chunk,
     IndexedDocument,
+    LegacyBackfillTarget,
     LegacyDocumentBackfill,
     SearchChannel,
     SearchRequest,
@@ -196,6 +197,74 @@ class RepositoryTests(unittest.TestCase):
         self.assertNotIn("secret_scan", attrs)
         self.assertIn("custom", attrs)
 
+    def test_replace_attributes_updates_selected_namespaces_atomically(self) -> None:
+        body_hash = digest("scan content")
+        self.repository.set_attributes(
+            "document",
+            body_hash,
+            {
+                "secret_scan": {"status": "blocked"},
+                "old_hook": {"value": "stale"},
+                "custom": {"keep": True},
+            },
+        )
+
+        self.repository.replace_attributes(
+            "document",
+            body_hash,
+            {
+                "secret_scan": {"status": "pending"},
+                "new_hook": {"value": "fresh"},
+            },
+            namespaces=("secret_scan", "old_hook", "new_hook"),
+        )
+
+        self.assertEqual(
+            self.repository.get_attributes("document", body_hash),
+            {
+                "secret_scan": {"status": "pending"},
+                "new_hook": {"value": "fresh"},
+                "custom": {"keep": True},
+            },
+        )
+
+    def test_unscanned_content_paginates_by_hash(self) -> None:
+        for position in range(3):
+            body = f"scan body {position}"
+            self.repository.replace_document(doc(f"scan/{position}.md", body), [])
+        fingerprint = digest("scan profile")
+
+        first = self.repository.unscanned_content("document", fingerprint, 1)
+        second = self.repository.unscanned_content(
+            "document",
+            fingerprint,
+            1,
+            after_sha256=first[-1].sha256,
+        )
+        third = self.repository.unscanned_content(
+            "document",
+            fingerprint,
+            1,
+            after_sha256=second[-1].sha256,
+        )
+
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertEqual(len(third), 1)
+        self.assertEqual(
+            self.repository.unscanned_content(
+                "document",
+                fingerprint,
+                1,
+                after_sha256=third[-1].sha256,
+            ),
+            (),
+        )
+        self.assertEqual(
+            len({first[0].sha256, second[0].sha256, third[0].sha256}),
+            3,
+        )
+
     def test_pruning_requires_complete_inventory(self) -> None:
         document = doc("gone.md", "body")
         self.repository.replace_document(document, [])
@@ -285,6 +354,16 @@ class RepositoryTests(unittest.TestCase):
 
         legacy_config = DatabaseConfig(legacy_path, "legacy-vault")
         repository = open_repository(legacy_config)
+        self.assertEqual(
+            repository.legacy_backfill_targets(),
+            (
+                LegacyBackfillTarget(
+                    "legacy.md",
+                    digest(raw),
+                    (digest(chunk_text),),
+                ),
+            ),
+        )
         self.assertIsNone(repository.get_vault_id())
         with self.assertRaises(SchemaMigrationRequired):
             repository.validate()
@@ -319,6 +398,50 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual(snapshot.get_document("legacy.md").body, body)
             self.assertEqual(snapshot.get_chunk("legacy-chunk").content_sha256, digest(chunk_text))
         repository.close()
+
+    def test_scan_reset_selects_status_and_risk_and_preserves_other_namespaces(self) -> None:
+        blocked_hash = digest("blocked")
+        clean_hash = digest("clean")
+        self.repository.set_attributes(
+            "document",
+            blocked_hash,
+            {
+                "secret_scan": {
+                    "status": "blocked",
+                    "risk": 5,
+                    "fingerprint": digest("scan-v1"),
+                },
+                "custom": {"label": "keep"},
+            },
+        )
+        self.repository.set_attributes(
+            "document",
+            clean_hash,
+            {
+                "secret_scan": {
+                    "status": "clean",
+                    "risk": 0,
+                    "fingerprint": digest("scan-v1"),
+                }
+            },
+        )
+        selector = {"status": "blocked", "risk": 5}
+
+        self.assertEqual(self.repository.reset_scan_results(selector, dry_run=True), 1)
+        self.assertEqual(
+            self.repository.reset_scan_results(selector),
+            1,
+        )
+        self.assertEqual(
+            self.repository.get_attributes("document", blocked_hash),
+            {"custom": {"label": "keep"}},
+        )
+        self.assertEqual(
+            self.repository.get_attributes("document", clean_hash)["secret_scan"][
+                "status"
+            ],
+            "clean",
+        )
 
     def test_schema_binding_cannot_be_replaced(self) -> None:
         with self.assertRaises(VaultBindingError):

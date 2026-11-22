@@ -299,6 +299,20 @@ class LegacyDocumentBackfill:
 
 
 @dataclass(frozen=True, slots=True)
+class LegacyBackfillTarget:
+    path: str
+    expected_raw_sha256: str
+    chunk_sha256s: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        canonical_relative_path(self.path)
+        canonical_sha256(self.expected_raw_sha256)
+        object.__setattr__(self, "chunk_sha256s", tuple(self.chunk_sha256s))
+        for digest in self.chunk_sha256s:
+            canonical_sha256(digest)
+
+
+@dataclass(frozen=True, slots=True)
 class ContentAttribute:
     domain: Literal["document", "chunk"]
     sha256: str
