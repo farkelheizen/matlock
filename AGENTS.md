@@ -9,7 +9,8 @@
 
 ## Planning and design
 
-- Use `planning-with-files` for nontrivial work and keep an active, task-specific plan current. Keep planning artifacts out of source control.
+- When a `planning-with-files` plan is active for the task, resolve it and use its planning files throughout the work; keep its status and next step current. Do not silently use a separate plan.
+- For a complicated or otherwise nontrivial request, use an active, task-specific `planning-with-files` plan. If none exists, prompt the user to create one before proceeding. Keep planning artifacts out of source control.
 - Prefer the simplest design that meets the requirements. Avoid speculative features and abstractions. Provide customization hooks at clear, justified extension boundaries.
 - Respect package responsibilities and dependency direction. Reuse existing patterns; ask before adding dependencies or making breaking public-interface changes.
 
