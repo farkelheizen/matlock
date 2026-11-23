@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-scan"
-version = "0.1.0"
+version = "3.0.0"
 description = "Asynchronous content-addressed scanner for Matlock 3"
 requires-python = ">=3.11"
 dependencies = [
-    "matlock-db",
-    "matlock-models",
+    "matlock-db==3.0.0",
+    "matlock-models==3.0.0",
 ]
 
 [tool.uv.sources]

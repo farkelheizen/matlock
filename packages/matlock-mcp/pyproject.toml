@@ -4,15 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-mcp"
-version = "0.1.0"
+version = "3.0.0"
 description = "MCP adapter and Google OIDC transport for Matlock 3"
 requires-python = ">=3.11"
 dependencies = [
     "cryptography>=44",
     "fastmcp==2.14.7",
-    "matlock-auth",
-    "matlock-models",
-    "matlock-vault",
+    "matlock-auth==3.0.0",
+    "matlock-models==3.0.0",
+    "matlock-vault==3.0.0",
     "mcp==1.30.0",
     "py-key-value-aio[disk,wrappers-encryption]==0.3.0",
     "pydantic>=2.11.9,<3",

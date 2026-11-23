@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-text"
-version = "0.1.0"
+version = "3.0.0"
 description = "Shared Markdown, chunking, and embedding contracts for Matlock 3"
 requires-python = ">=3.11"
 dependencies = [
-    "matlock-models",
+    "matlock-models==3.0.0",
     "PyYAML>=6.0",
 ]
 

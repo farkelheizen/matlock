@@ -4,15 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-vault"
-version = "0.1.0"
+version = "3.0.0"
 description = "Freshness-aware authorized vault services for Matlock 3"
 requires-python = ">=3.11"
 dependencies = [
-    "matlock-auth",
-    "matlock-db",
-    "matlock-fs",
-    "matlock-models",
-    "matlock-text",
+    "matlock-auth==3.0.0",
+    "matlock-db==3.0.0",
+    "matlock-fs==3.0.0",
+    "matlock-models==3.0.0",
+    "matlock-text==3.0.0",
 ]
 
 [tool.uv.sources]
