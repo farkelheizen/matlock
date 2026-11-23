@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
 
@@ -38,6 +39,22 @@ class CommandLineTests(unittest.TestCase):
         ):
             result = main(["--config", str(self.config), *arguments])
         return result, stdout.getvalue(), stderr.getvalue()
+
+    def test_version_exits_without_loading_configuration(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+            patch("matlock_cli.cli.load_config") as load_config,
+            self.assertRaises(SystemExit) as exit_context,
+        ):
+            main(["--config", str(self.config), "--version"])
+
+        self.assertEqual(exit_context.exception.code, 0)
+        self.assertEqual(stdout.getvalue(), f"matlock {version('matlock-cli')}\n")
+        self.assertEqual(stderr.getvalue(), "")
+        load_config.assert_not_called()
 
     def test_init_creates_parent_and_stores_generated_vault_id_without_auth_config(self) -> None:
         database = self.base / ".matlock" / "index.sqlite3"

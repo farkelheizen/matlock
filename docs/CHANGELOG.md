@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `matlock --version` to report the installed CLI version without configuration.
 - Add user guides, package references, release and deployment runbooks, and tested fictional offline and simulated MCP demos.
 - Set all ten package versions and internal requirements to the coordinated 3.0.0 release train.
 - Add release artifact and lockstep checks, CI, and a manually gated trusted-publishing workflow.

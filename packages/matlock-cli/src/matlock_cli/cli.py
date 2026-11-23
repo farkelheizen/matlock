@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime
 from enum import Enum
+from importlib.metadata import version
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -36,6 +37,7 @@ from .services import ServiceBundle, build_services
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="matlock")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('matlock-cli')}")
     parser.add_argument("--config", help="configuration TOML path")
     parser.add_argument(
         "--set",

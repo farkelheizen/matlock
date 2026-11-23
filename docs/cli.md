@@ -1,6 +1,8 @@
 # CLI reference
 
-Run `matlock --help` and `matlock COMMAND --help` for the installed version.
+Run `matlock --version` to show the installed CLI version without a
+configuration file, `matlock --help` for available commands, and
+`matlock COMMAND --help` for command-specific help.
 From the checkout prefix commands with `uv run --locked --all-packages`.
 Global options must precede the command:
 
