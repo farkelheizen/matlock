@@ -3,8 +3,8 @@
 ## Workspace and local context
 
 - Work from `matlock.code-workspace`, including the `matlock3 source` and `matlock3 docs` folders. If the workspace or required folders cannot be verified or accessed, ask before proceeding.
-- Consult relevant `matlock3 docs` for project design and planning. Consult `docs_local/` when present for applicable local requirements. If required guidance is unavailable or conflicts, ask for clarification.
-- Treat local requirements, plans, logs, workspace configuration, and side-loaded documentation as local-only. Do not copy their contents into source-controlled artifacts or add them to source control. Keep `docs_local/`, planning files, and the workspace file ignored.
+- Consult relevant `matlock3 docs` for project design and planning. If required guidance is unavailable or conflicts, ask for clarification.
+- Treat local requirements, plans, logs, workspace configuration, and side-loaded documentation as local-only. Do not copy their contents into source-controlled artifacts or add them to source control. Keep planning files and the workspace file ignored.
 - Consult related workspace folders when relevant; ask before modifying another project or local documentation.
 
 ## Planning and design
