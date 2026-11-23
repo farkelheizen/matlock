@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "skills": {
+    "planning-with-files": {
+      "source": "OthmanAdi/planning-with-files",
+      "commit": "0d840dc9a48892a72d762a4295f7a59e56a112bd",
+      "sourceType": "github",
+      "skillPath": "skills/planning-with-files/SKILL.md",
+      "computedHash": "a599c54aebd2e1cfb456ea297dea696e60d50769e0242622f90dd7c24febc908"
+    }
+  }
+}
