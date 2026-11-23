@@ -51,9 +51,6 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Local-only requirements and notes
-/docs_local
-
 # Local database and configuration
 /.matlock/
 /.matlock2/
