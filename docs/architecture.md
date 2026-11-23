@@ -8,19 +8,48 @@ Writes publish files atomically, but indexing and scanning are separate:
 new or changed content can remain unavailable until they catch up.
 
 ```text
-matlock-cli (composition and configuration)
-  -> matlock-mcp -> matlock-vault (search and document operations)
-  -> matlock-ingest
-  -> matlock-scan
-matlock-vault, matlock-ingest, and matlock-scan use the infrastructure
-packages as needed: matlock-auth, matlock-db, matlock-fs, matlock-text
-  -> matlock-models
+                                     +---------------+
+Tier 4  Entry point                  |  matlock-cli  |
+                                     +-------+-------+
+                                             | composes
+                          +------------------+-----------------+
+                          v                  v                 v
+Tier 3  Workers   +----------------+  +--------------+  +-------------+
+        and       | matlock-ingest |  | matlock-scan |  | matlock-mcp |
+        adapter   +-------+--------+  +------+-------+  +------+------+
+                          |                  |                 |
+                          |                  |                 v
+Tier 2  Service           |                  |         +---------------+
+                          |                  |         | matlock-vault |
+                          |                  |         +-------+-------+
+                          |                  |                 |
+                          +------------------+-----------------+
+                                             | uses infrastructure
+                                             v
+Tier 1  Infrastructure  +------------+  +------------+  +--------------+
+                        | matlock-db |  | matlock-fs |  | matlock-text |
+                        +------------+  +------------+  +--------------+
+                                      +--------------+
+                                      | matlock-auth |
+                                      +--------------+
+                                             |
+                                             v
+Tier 0  Shared types                   +----------------+
+                                       | matlock-models |
+                                       +----------------+
 ```
 
-The diagram is a simplified flow, not a complete import graph. Ingest and scan
-do not depend on each other; MCP talks to the vault rather than directly to
-SQLite or the filesystem. The [package index](packages/README.md) lists each
-distribution's responsibilities.
+The diagram groups infrastructure rather than showing every dependency:
+
+- Ingest uses DB, filesystem, and text; scan uses DB. They do not depend on
+  each other.
+- MCP uses auth and delegates search and document operations to vault; it does
+  not access DB or the filesystem directly.
+- Vault uses auth, DB, filesystem, and text. The CLI composes all packages, and
+  shared models are used across the tiers.
+
+The [package index](packages/README.md) lists each distribution's
+responsibilities.
 
 SQLite is the implemented backend; PostgreSQL is not implemented. Keyword-only
 indexing uses the lightweight tokenizer and does not require embedding or a
