@@ -16,6 +16,7 @@ from matlock_db import (
     VaultBindingError,
     initialize_repository,
     open_repository,
+    open_repository_for_binding,
 )
 from matlock_models import (
     Chunk,
@@ -446,6 +447,48 @@ class RepositoryTests(unittest.TestCase):
     def test_schema_binding_cannot_be_replaced(self) -> None:
         with self.assertRaises(VaultBindingError):
             self.repository.bind_vault_id("different-vault", explicit_legacy_confirmation=True)
+
+    def test_clone_rebinding_requires_explicit_confirmation_and_restricted_open(self) -> None:
+        binding = open_repository_for_binding(
+            DatabaseConfig(
+                self.path,
+                "clone-vault",
+                vector_dimensions=2,
+                embedding_space="test-space",
+            )
+        )
+        try:
+            self.assertEqual(binding.get_vault_id(), "vault-test")
+            with self.assertRaises(VaultBindingError):
+                with binding.read_snapshot():
+                    pass
+            with self.assertRaises(VaultBindingError):
+                binding.bind_vault_id("clone-vault")
+            with self.assertRaises(VaultBindingError):
+                binding.bind_vault_id(
+                    "clone-vault",
+                    explicit_legacy_confirmation=True,
+                )
+            binding.bind_vault_id(
+                "clone-vault",
+                explicit_clone_confirmation=True,
+            )
+            self.assertEqual(binding.get_vault_id(), "clone-vault")
+        finally:
+            binding.close()
+
+        rebound = open_repository(
+            DatabaseConfig(
+                self.path,
+                "clone-vault",
+                vector_dimensions=2,
+                embedding_space="test-space",
+            )
+        )
+        try:
+            rebound.validate()
+        finally:
+            rebound.close()
 
 
 if __name__ == "__main__":

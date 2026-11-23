@@ -12,6 +12,7 @@ resolution-markers = [
 [manifest]
 members = [
     "matlock-auth",
+    "matlock-cli",
     "matlock-db",
     "matlock-fs",
     "matlock-ingest",
@@ -1193,6 +1194,42 @@ requires-dist = [
     { name = "matlock-models", editable = "packages/matlock-models" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
 ]
+
+[[package]]
+name = "matlock-cli"
+version = "0.1.0"
+source = { editable = "packages/matlock-cli" }
+dependencies = [
+    { name = "matlock-auth" },
+    { name = "matlock-db" },
+    { name = "matlock-fs" },
+    { name = "matlock-ingest" },
+    { name = "matlock-mcp" },
+    { name = "matlock-models" },
+    { name = "matlock-scan" },
+    { name = "matlock-text" },
+    { name = "matlock-vault" },
+]
+
+[package.optional-dependencies]
+embedding = [
+    { name = "matlock-text", extra = ["embedding"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "matlock-auth", editable = "packages/matlock-auth" },
+    { name = "matlock-db", editable = "packages/matlock-db" },
+    { name = "matlock-fs", editable = "packages/matlock-fs" },
+    { name = "matlock-ingest", editable = "packages/matlock-ingest" },
+    { name = "matlock-mcp", editable = "packages/matlock-mcp" },
+    { name = "matlock-models", editable = "packages/matlock-models" },
+    { name = "matlock-scan", editable = "packages/matlock-scan" },
+    { name = "matlock-text", editable = "packages/matlock-text" },
+    { name = "matlock-text", extras = ["embedding"], marker = "extra == 'embedding'", editable = "packages/matlock-text" },
+    { name = "matlock-vault", editable = "packages/matlock-vault" },
+]
+provides-extras = ["embedding"]
 
 [[package]]
 name = "matlock-db"

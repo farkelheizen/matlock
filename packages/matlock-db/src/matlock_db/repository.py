@@ -84,7 +84,11 @@ class IndexRepository(Protocol):
     def get_vault_id(self) -> str | None: ...
 
     def bind_vault_id(
-        self, vault_id: str, *, explicit_legacy_confirmation: bool = False
+        self,
+        vault_id: str,
+        *,
+        explicit_legacy_confirmation: bool = False,
+        explicit_clone_confirmation: bool = False,
     ) -> None: ...
 
     def legacy_backfill_targets(self) -> tuple[LegacyBackfillTarget, ...]: ...
@@ -138,10 +142,13 @@ class IndexRepository(Protocol):
 
 
 class SQLiteIndexRepository:
-    def __init__(self, config: DatabaseConfig) -> None:
+    def __init__(self, config: DatabaseConfig, *, binding_only: bool = False) -> None:
+        if not isinstance(binding_only, bool):
+            raise TypeError("binding_only must be a bool")
         self.config = config
         self._closed = False
         self._migration_required = False
+        self._binding_only = binding_only
         self._assert_safe_database_path()
         connection = self._connect(readonly=True)
         try:
@@ -151,7 +158,8 @@ class SQLiteIndexRepository:
                     connection,
                     expected_vector_dimensions=config.vector_dimensions,
                 )
-                self._check_binding(metadata)
+                if not binding_only:
+                    self._check_binding(metadata)
                 self._check_embedding_space(metadata)
             elif version in LEGACY_SCHEMA_VERSIONS:
                 validate_legacy_shape(connection, version)
@@ -228,10 +236,18 @@ class SQLiteIndexRepository:
             connection.close()
 
     def bind_vault_id(
-        self, vault_id: str, *, explicit_legacy_confirmation: bool = False
+        self,
+        vault_id: str,
+        *,
+        explicit_legacy_confirmation: bool = False,
+        explicit_clone_confirmation: bool = False,
     ) -> None:
         if not isinstance(vault_id, str) or not vault_id.strip():
             raise ValueError("vault_id must be a non-empty string")
+        if not isinstance(explicit_legacy_confirmation, bool) or not isinstance(
+            explicit_clone_confirmation, bool
+        ):
+            raise TypeError("vault binding confirmations must be bools")
         self._ensure_open()
 
         def bind(connection: sqlite3.Connection) -> None:
@@ -247,7 +263,14 @@ class SQLiteIndexRepository:
                     "Binding a legacy index requires explicit confirmation"
                 )
             if current is not None and current != vault_id:
-                raise VaultBindingError("An existing vault_id cannot be replaced")
+                if not explicit_clone_confirmation:
+                    raise VaultBindingError(
+                        "Rebinding a cloned vault requires explicit confirmation"
+                    )
+                connection.execute(
+                    "UPDATE database_metadata SET value=? WHERE key='vault_id'",
+                    (vault_id,),
+                )
             if current is None:
                 connection.execute(
                     "INSERT INTO database_metadata(key,value) VALUES('vault_id',?)",
@@ -255,6 +278,8 @@ class SQLiteIndexRepository:
                 )
 
         self._write(bind)
+        self._binding_only = False
+        self.validate()
 
     @contextmanager
     def read_snapshot(self) -> Iterator[SQLiteReadSnapshot]:
@@ -876,6 +901,8 @@ class SQLiteIndexRepository:
 
     def _ensure_operational(self) -> None:
         self._ensure_open()
+        if self._binding_only:
+            raise VaultBindingError("Bind the vault_id before using this repository")
         if self._migration_required:
             raise SchemaMigrationRequired("Migrate the legacy index before using it")
 
@@ -1191,6 +1218,11 @@ def initialize_repository(config: DatabaseConfig) -> SQLiteIndexRepository:
 
 def open_repository(config: DatabaseConfig) -> SQLiteIndexRepository:
     return SQLiteIndexRepository(config)
+
+
+def open_repository_for_binding(config: DatabaseConfig) -> SQLiteIndexRepository:
+    """Open an index in restricted mode for explicit legacy/clone ID binding."""
+    return SQLiteIndexRepository(config, binding_only=True)
 
 
 def _load_vector_extension(connection: sqlite3.Connection) -> None:

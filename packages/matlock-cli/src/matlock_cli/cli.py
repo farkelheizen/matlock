@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import signal
+import sys
+import tomllib
+from collections.abc import Sequence
+from dataclasses import asdict, is_dataclass
+from datetime import date, datetime
+from enum import Enum
+from pathlib import Path
+from threading import Event
+from uuid import uuid4
+
+from matlock_auth import AuthError
+from matlock_db import (
+    RepositoryError,
+    SchemaError,
+    initialize_repository,
+    open_repository,
+    open_repository_for_binding,
+)
+from matlock_fs import FileSystemError
+from matlock_ingest import IngestError
+from matlock_mcp import run_server
+from matlock_models import JSONValue, SearchRequest
+from matlock_vault import VaultError
+
+from .config import AppConfig, ConfigurationError, load_config, parse_cli_overrides
+from .hooks import HookLoadError, load_user_hooks
+from .services import ServiceBundle, build_services
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="matlock")
+    parser.add_argument("--config", help="configuration TOML path")
+    parser.add_argument(
+        "--set",
+        dest="overrides",
+        action="append",
+        default=[],
+        metavar="SECTION.KEY=TOML_VALUE",
+        help="override a configuration value",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    initialize = commands.add_parser("init", help="initialize or explicitly bind an index")
+    initialize.add_argument("--vault-id", help="vault identity to persist in index metadata")
+    initialize.add_argument(
+        "--confirm-legacy-index",
+        action="store_true",
+        help="confirm this index was populated from the configured vault",
+    )
+    initialize.add_argument(
+        "--reassign-clone",
+        action="store_true",
+        help="explicitly assign a new vault identity to a cloned index",
+    )
+
+    commands.add_parser("check-config", help="validate configuration and configured hooks")
+
+    search = commands.add_parser("search", help="search the local vault")
+    search.add_argument("query", nargs="?", default="")
+    search.add_argument(
+        "--mode",
+        choices=("metadata", "fts", "vector", "semantic", "hybrid"),
+        default="fts",
+    )
+    search.add_argument("--metadata-filter", action="append", default=[], metavar="KEY=TOML_VALUE")
+    search.add_argument("--attribute-filter", action="append", default=[], metavar="KEY=TOML_VALUE")
+    search.add_argument("--limit", type=int, default=20)
+    search.add_argument("--offset", type=int, default=0)
+    search.add_argument("--cursor")
+    search.add_argument("--vector", type=float, action="append", default=[])
+    search.add_argument("--embedding-space")
+
+    ingest = commands.add_parser("ingest", help="index vault files once or continuously")
+    ingest_mode = ingest.add_mutually_exclusive_group(required=True)
+    ingest_mode.add_argument("--once", action="store_true")
+    ingest_mode.add_argument("--watch", action="store_true")
+
+    scan = commands.add_parser("scan", help="scan indexed content")
+    scan.add_argument("--limit", type=int)
+    scan.add_argument("--dry-run", action="store_true")
+
+    commands.add_parser("mcp", help="start the authenticated MCP server")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        overrides = parse_cli_overrides(args.overrides)
+        config = load_config(
+            args.config,
+            env=os.environ,
+            overrides=overrides,
+            initialization_only=args.command == "init",
+        )
+        return _dispatch(args, config)
+    except (ConfigurationError, HookLoadError) as exc:
+        print(f"matlock: configuration error: {exc}", file=sys.stderr)
+        return 2
+    except (
+        OSError,
+        ValueError,
+        RepositoryError,
+        FileSystemError,
+        IngestError,
+        VaultError,
+        AuthError,
+    ) as exc:
+        print(f"matlock: operation failed: {exc}", file=sys.stderr)
+        return 1
+
+
+def _dispatch(args: argparse.Namespace, config: AppConfig) -> int:
+    if args.command == "init":
+        _initialize_index(
+            config,
+            requested_vault_id=args.vault_id,
+            confirm_legacy=args.confirm_legacy_index,
+            reassign_clone=args.reassign_clone,
+        )
+        return 0
+    if args.command == "check-config":
+        load_user_hooks(config, initialize_auditor=False)
+        _write_json(
+            {
+                "config_path": str(config.config_path),
+                "vault_root": str(config.vault.root),
+                "vault_id": config.vault.vault_id,
+                "status": "valid",
+            }
+        )
+        return 0
+    if args.command == "search":
+        _require_trusted_local(config)
+        request = _search_request(args, config)
+        with build_services(config, initialize_scan=config.scan.disclosure_enabled) as services:
+            _write_json(services.vault.search(request))
+        return 0
+    if args.command == "ingest":
+        _require_trusted_local(config)
+        with build_services(config, initialize_scan=config.scan.disclosure_enabled) as services:
+            if args.once:
+                _write_json(services.ingest.run_once())
+            else:
+                _run_watcher(services)
+        return 0
+    if args.command == "scan":
+        _require_trusted_local(config)
+        with build_services(config, load_embedding=False) as services:
+            report = asyncio.run(services.scanner.run_pass(limit=args.limit, dry_run=args.dry_run))
+            _write_json(report)
+        return 0
+    if args.command == "mcp":
+        with build_services(
+            config,
+            include_mcp=True,
+            initialize_scan=config.scan.disclosure_enabled,
+        ) as services:
+            if services.mcp_server is None or config.mcp is None:
+                raise ConfigurationError("MCP server composition was not created")
+            run_server(services.mcp_server, config.mcp.transport)
+        return 0
+    raise ConfigurationError(f"unsupported command: {args.command}")
+
+
+def _initialize_index(
+    config: AppConfig,
+    *,
+    requested_vault_id: str | None,
+    confirm_legacy: bool,
+    reassign_clone: bool,
+) -> None:
+    database_path = config.database.path
+    database_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if requested_vault_id is not None and not requested_vault_id.strip():
+        raise ConfigurationError("--vault-id must not be empty")
+    if confirm_legacy and reassign_clone:
+        raise ConfigurationError(
+            "--confirm-legacy-index and --reassign-clone are separate confirmations"
+        )
+    if not database_path.exists() or database_path.stat().st_size == 0:
+        vault_id = requested_vault_id or config.vault.vault_id or uuid4().hex
+        repository = initialize_repository(config.database_config(vault_id))
+        repository.close()
+        _write_json({"status": "initialized", "vault_id": vault_id})
+        return
+
+    target_id = requested_vault_id or config.vault.vault_id
+    current_config_id = target_id or "matlock-binding-probe"
+    binding_config = config.database_config(current_config_id)
+    repository = open_repository_for_binding(binding_config)
+    try:
+        try:
+            stored_id = repository.get_vault_id()
+        except SchemaError as exc:
+            raise ConfigurationError(
+                "the existing index requires schema migration before vault binding"
+            ) from exc
+        if stored_id is None:
+            if not (confirm_legacy or config.legacy_binding_confirmed):
+                raise ConfigurationError(
+                    "binding an unbound legacy index requires --confirm-legacy-index "
+                    "or MATLOCK_INDEX_VAULT_ATTESTED=true"
+                )
+            selected_id = target_id or uuid4().hex
+            repository.bind_vault_id(
+                selected_id,
+                explicit_legacy_confirmation=True,
+            )
+        elif target_id is not None and target_id != stored_id:
+            if not reassign_clone:
+                raise ConfigurationError(
+                    "the configured vault_id does not match the index; "
+                    "use --reassign-clone only for a verified clone"
+                )
+            repository.bind_vault_id(target_id, explicit_clone_confirmation=True)
+            selected_id = target_id
+        elif reassign_clone:
+            selected_id = (
+                target_id if target_id is not None and target_id != stored_id else uuid4().hex
+            )
+            if selected_id == stored_id:
+                raise ConfigurationError("clone reassignment must use a new vault_id")
+            repository.bind_vault_id(selected_id, explicit_clone_confirmation=True)
+        else:
+            selected_id = stored_id
+    finally:
+        repository.close()
+
+    validated = open_repository(config.database_config(selected_id))
+    try:
+        validated.validate()
+    finally:
+        validated.close()
+    _write_json({"status": "validated", "vault_id": selected_id})
+
+
+def _search_request(args: argparse.Namespace, config: AppConfig) -> SearchRequest:
+    metadata_filters = _parse_filters(args.metadata_filter, "metadata")
+    attribute_filters = _parse_filters(args.attribute_filter, "attribute")
+    if args.mode == "vector":
+        if not args.vector:
+            raise ConfigurationError("vector search requires one or more --vector values")
+        embedding_space = args.embedding_space or config.embedding_space
+        if embedding_space is None:
+            raise ConfigurationError("vector search requires an embedding space")
+        return SearchRequest(
+            mode="vector",
+            query_vector=tuple(args.vector),
+            embedding_space=embedding_space,
+            metadata_filters=metadata_filters,
+            attribute_filters=attribute_filters,
+            limit=args.limit,
+            offset=args.offset,
+            cursor=args.cursor,
+        )
+    if args.vector or args.embedding_space:
+        raise ConfigurationError("--vector and --embedding-space are only valid for vector search")
+    return SearchRequest(
+        query=args.query,
+        mode=args.mode,
+        metadata_filters=metadata_filters,
+        attribute_filters=attribute_filters,
+        limit=args.limit,
+        offset=args.offset,
+        cursor=args.cursor,
+    )
+
+
+def _parse_filters(values: Sequence[str], label: str) -> dict[str, JSONValue]:
+    filters: dict[str, JSONValue] = {}
+    for item in values:
+        key, separator, raw_value = item.partition("=")
+        if not separator or not key or not raw_value or key in filters:
+            raise ConfigurationError(f"{label} filters must use unique KEY=TOML_VALUE assignments")
+        try:
+            filters[key] = tomllib.loads(f"value = {raw_value}")["value"]
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigurationError(f"invalid TOML value in {label} filter {key}") from exc
+    return filters
+
+
+def _run_watcher(services: ServiceBundle) -> None:
+    stop_event = Event()
+    previous_handler = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, lambda _signum, _frame: stop_event.set())
+    try:
+        services.watcher.run(
+            stop_event,
+            on_report=lambda report: _write_json(report),
+        )
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+
+
+def _require_trusted_local(config: AppConfig) -> None:
+    if not config.auth.trusted_local:
+        raise ConfigurationError("local CLI operations require explicit auth.trusted_local=true")
+
+
+def _write_json(value: object) -> None:
+    if is_dataclass(value) and not isinstance(value, type):
+        value = asdict(value)
+    print(json.dumps(value, ensure_ascii=False, default=_json_default, allow_nan=False))
+
+
+def _json_default(value: object) -> str | int | float | bool | None:
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, Enum):
+        enum_value = value.value
+        if enum_value is None or isinstance(enum_value, (str, int, float, bool)):
+            return enum_value
+    if isinstance(value, Path):
+        return str(value)
+    raise TypeError(f"unsupported JSON output type: {type(value).__name__}")

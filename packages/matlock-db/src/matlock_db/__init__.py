@@ -13,6 +13,7 @@ from .repository import (
     SQLiteIndexRepository,
     initialize_repository,
     open_repository,
+    open_repository_for_binding,
 )
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "VectorUnavailable",
     "initialize_repository",
     "open_repository",
+    "open_repository_for_binding",
 ]

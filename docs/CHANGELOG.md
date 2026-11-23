@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the unified `matlock` CLI with strict TOML/environment/override configuration, guarded index initialization, managed service composition, and config/search/ingest/scan/MCP commands.
 - Add `matlock-mcp` with verified Google OAuth, bounded loopback HTTP transport, request controls, and vault-backed tools.
 - Add vault-owned query embedding for semantic and hybrid search without moving search logic into MCP.
 - Add `matlock-scan` with asynchronous content-addressed evaluation, fail-closed scan states, ordered hooks, and bounded namespaced attributes.
