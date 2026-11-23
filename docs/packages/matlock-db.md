@@ -1,0 +1,10 @@
+# matlock-db
+
+SQLite-backed derived-index repository. Public imports include
+`DatabaseConfig`, `IndexRepository`, `SQLiteIndexRepository`,
+`initialize_repository`, and `open_repository`. It owns schema, transactions,
+index binding, and query candidates; it does not read vault files or authorize
+requests. Matlock dependency: `matlock-models`. PostgreSQL is not implemented.
+
+Repository callers must close opened repositories. See the repository tests for
+transaction, migration, and vault-binding behavior.

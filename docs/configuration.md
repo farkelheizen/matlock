@@ -1,0 +1,100 @@
+# Configuration reference
+
+Matlock reads TOML, selected `MATLOCK_*` environment variables, and repeatable
+CLI `--set section.key=TOML_VALUE` overrides. Unknown keys, invalid types, and
+explicitly empty environment values are errors. Never place secrets in TOML
+or pass them with `--set`: Google client secret and MCP signing key are
+environment-only.
+
+## Precedence and paths
+
+The config path is selected by `--config`, then `MATLOCK_CONFIG`, then
+`./matlock.toml`. An explicitly selected missing file is an error. For most
+settings, precedence is CLI `--set` > environment > TOML > default. Paths in
+TOML and `--set` are relative to the selected config file's directory unless
+absolute. `MATLOCK_SECOND_BRAIN_ROOT` must be an accessible absolute directory.
+
+**Implementation exception:** when present, `MATLOCK_GOOGLE_CLIENT_ID`,
+`MATLOCK_GOOGLE_ALLOWED_EMAILS`, `MATLOCK_MCP_ALLOWED_REDIRECT_URIS`,
+`MATLOCK_MCP_RATE_LIMIT_PER_MINUTE`, and `MATLOCK_FILE_ACL_POLICY_PATH` are
+read directly from the environment and take precedence over the equivalent
+`--set` value too. Avoid setting both until this is reconciled. The removed
+`MATLOCK_MCP_CONFIG` is rejected; use `MATLOCK_CONFIG`.
+
+## Minimal local configuration
+
+```toml
+[vault]
+root = "vault"
+vault_id = "my-local-vault"
+
+[database]
+path = "index.sqlite3"
+
+[auth]
+trusted_local = true
+```
+
+The root directory must exist. `matlock init` creates the index and binds the
+configured ID; a generated ID from `init` must be added to config for normal
+startup. The default database path is `.matlock/index.sqlite3` relative to the
+config file. Never reassign an index to a different vault without explicitly
+verifying a clone; see [CLI](cli.md).
+
+## Tables and defaults
+
+| Table | Keys and behavior |
+| --- | --- |
+| `[vault]` | `root` (required), `vault_id` (required for normal startup). |
+| `[database]` | `path`; `busy_timeout_ms = 5000` (1–60000); `busy_retry_attempts = 3` (1–3). |
+| `[text]` | `max_file_bytes = 1310720`, `max_frontmatter_bytes = 262144`, `max_metadata_bytes = 65536`, `max_body_bytes = 1048576`, `max_depth = 16`. |
+| `[ingest]` | `reconciliation_interval = 300`, `file_attempts = 3`, `backoff_base = 1`, `backoff_cap = 30`, `coalesce_window = 0.2`, `queue_poll_interval = 0.5`; durations are seconds. |
+| `[ingest.chunking]` | `target_tokens = 400`, `max_tokens = 512`, `overlap_tokens = 50`; overlap must be smaller than target, and target no greater than maximum. |
+| `[embedding]` | `enabled = false`; optional `model_name`, `dimensions`, `max_input_tokens`, `cache_dir`, `space`. Defaults when enabled are `BAAI/bge-small-en-v1.5`, 384 dimensions, and 512 input tokens; default space is model name. |
+| `[auth]` | `trusted_local = false`; remote settings include `issuer`, `audience`, `discovery_url`, `jwks_uri`, `jwks_ttl_seconds`, `identity_ttl_seconds`, `policy_path`, and `rules`. First-release remote deployment supports Google. |
+| `[auth.users]` | Maps verified user names to arrays of roles. |
+| `[scan]` | `enabled = false`, `disclosure_enabled = false`, `scanner_identity`, `scanner_version`, `max_content_bytes = 1048576`, `batch_size = 100`; optional `prompt`, `prompt_file`, `auditor`, hooks, heuristic rules, and attribute hooks. |
+| `[vault.policy]` | `freshness_max_bytes = 67108864`, `freshness_max_files = 10000`, and `attribute_filter_allowlist`. |
+| `[mcp]` | `enabled = false`; `base_url`, `google_client_id`, `allowed_emails`, `allowed_redirect_uris`, `state_dir`, `enabled_tools`, `rate_limit_per_minute`, `max_argument_bytes`, and `name`. |
+| `[mcp.transport]` | `host = "127.0.0.1"`, `port = 8081`, `path = "/mcp"`, `max_request_bytes = 8388608`. Host must be a loopback IP. |
+
+`scan.enabled` is parsed, but is not consulted when dispatching `matlock scan`
+or enabling disclosure in the current implementation. The command runs a scan;
+`scan.disclosure_enabled` independently controls vault disclosure enforcement.
+There is no automatic background scanner implied by either setting.
+
+## ACLs and hooks
+
+ACL rules may be inline as `[[auth.rules]]` or in a separate TOML file with
+`[[rules]]`, selected by `auth.policy_path` or `MATLOCK_FILE_ACL_POLICY_PATH`;
+do not use both inline and file rules. Each rule has `subject` (`*`, `user:...`,
+or `role:...`), `actions` (search/read/write/delete), `effect` (`allow` or
+`deny`), and optional canonical `path_prefix`, `content_type`, or `project`.
+Default deny and explicit-deny precedence apply. Search requires search and
+read; metadata-scoped write rules require a trusted merge hook.
+
+Hook references use `module:function`. Supported locations include
+`ingest.hooks.metadata`, `vault.hooks.merge_metadata`,
+`vault.hooks.read_sanitize`, `mcp.hooks.pre_call` (array),
+`scan.hooks.pre_scan`, `prompt_context`, `risk_policy`, `post_scan`,
+`scan.heuristic_rules`, and `scan.attribute_hooks`. Modules must be importable
+and have inspectable Python source. Hook signatures and async/sync requirements
+are validated at startup. Hooks are trusted code. Scan prompts must contain
+`{content}` and require an auditor; choose `prompt` or `prompt_file`, not both.
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `MATLOCK_CONFIG` | Config file path. |
+| `MATLOCK_SECOND_BRAIN_ROOT` | Absolute vault root. |
+| `MATLOCK_MCP_BASE_URL`, `MATLOCK_MCP_STATE_DIR` | Public HTTPS origin and OAuth state directory. |
+| `MATLOCK_MCP_ALLOWED_REDIRECT_URIS`, `MATLOCK_MCP_ENABLED_TOOLS`, `MATLOCK_GOOGLE_ALLOWED_EMAILS` | Comma-separated lists. |
+| `MATLOCK_MCP_RATE_LIMIT_PER_MINUTE` | Positive per-minute limit. |
+| `MATLOCK_GOOGLE_CLIENT_ID` | Google OAuth client ID. |
+| `MATLOCK_GOOGLE_CLIENT_SECRET`, `MATLOCK_MCP_SIGNING_KEY` | Required secrets for remote MCP; signing key must be at least 32 characters. |
+| `MATLOCK_FILE_ACL_POLICY_PATH` | Separate TOML ACL rules file. |
+| `MATLOCK_INDEX_VAULT_ATTESTED` | Explicit confirmation for a verified unbound legacy index; never bypasses ID validation. |
+
+See the [deployment guide](deployment/mcp-google-oidc-cloudflare.md) for a
+remote example, secret handling, and limitations.

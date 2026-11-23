@@ -1,0 +1,10 @@
+# matlock-ingest
+
+One-shot and watched ingestion of Markdown into the derived index. Import
+`IngestPipeline`, `IngestConfig`, `DocumentContext`, and `VaultWatcher` from
+`matlock_ingest`. The same path processing is used for batch and watcher
+updates; incomplete inventory must not prune the index. Matlock dependencies:
+models, db, fs, and text.
+
+The CLI loads optional metadata hooks and passes them in; this package does not
+load deployment hooks by name.

@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from matlock_cli import load_config
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = Path(__file__).resolve().parents[1] / "docs" / "demos" / "observatory"
+
+
+def test_documented_offline_commands(tmp_path: Path) -> None:
+    quickstart = (ROOT / "docs" / "quickstart.md").read_text()
+    search = (ROOT / "docs" / "demos" / "search-modes.md").read_text()
+    freshness = (ROOT / "docs" / "demos" / "freshness-and-search.md").read_text()
+    commands = [
+        document.split("```sh\n", 1)[1].split("\n```", 1)[0]
+        for document in (quickstart, search, freshness)
+    ]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("MATLOCK_")}
+    env["TMPDIR"] = str(tmp_path)
+    result = subprocess.run(
+        ["sh", "-eu", "-c", "\n".join(commands)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = result.stdout.splitlines()
+    assert json.loads(lines[0])["status"] == "valid"
+    assert json.loads(lines[1])["status"] == "initialized"
+    assert json.loads(lines[2])["processed"] == 2
+    assert json.loads(lines[3])["total_count"] == 1
+    assert json.loads(lines[4])["candidates"][0]["document"]["path"] == "comet.md"
+    assert json.loads(lines[5])["candidates"][0]["document"]["path"] == "telescope.md"
+    assert lines[6:8] == ["1", "0"]
+    assert json.loads(lines[8])["processed"] == 1
+    assert lines[9] == "1"
+
+
+def test_offline_observatory_demo(tmp_path: Path) -> None:
+    shutil.copytree(FIXTURE, tmp_path / "demo")
+    demo = tmp_path / "demo"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("MATLOCK_")}
+
+    def run(*args: str) -> dict[str, object]:
+        result = subprocess.run(
+            [sys.executable, "-m", "matlock_cli", "--config", "matlock.toml", *args],
+            cwd=demo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(result.stdout)
+
+    assert run("check-config")["status"] == "valid"
+    assert run("init")["status"] == "initialized"
+    assert run("ingest", "--once")["processed"] == 2
+    result = run("search", "sparkles")
+    assert result["total_count"] == 1
+    assert result["candidates"][0]["document"]["path"] == "comet.md"
+    filtered = run("search", "--mode", "metadata", "--metadata-filter", "category='maintenance'")
+    assert filtered["total_count"] == 1
+    assert filtered["candidates"][0]["document"]["path"] == "telescope.md"
+    (demo / "vault" / "comet.md").write_text("# Comet\nThe comet sparkles tonight.\n")
+    assert run("search", "sparkles")["total_count"] == 0
+    assert run("ingest", "--once")["processed"] == 1
+    assert run("search", "sparkles")["total_count"] == 1
+
+
+def test_simulated_mcp_demo() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "docs" / "demos" / "simulated_mcp.py")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(result.stdout)
+    assert payload["total_count"] == 1
+    assert payload["results"][0]["source_file"] == "comet.md"
+
+
+def test_documented_remote_config_validates_without_network(tmp_path: Path) -> None:
+    guide = (ROOT / "docs" / "deployment" / "mcp-google-oidc-cloudflare.md").read_text()
+    config_text = guide.split("```toml\n", 1)[1].split("\n```", 1)[0]
+    (tmp_path / "vault").mkdir()
+    config_path = tmp_path / "remote.toml"
+    config_path.write_text(config_text)
+    config = load_config(
+        config_path,
+        env={
+            "MATLOCK_GOOGLE_CLIENT_SECRET": "fictional-client-secret",
+            "MATLOCK_MCP_SIGNING_KEY": "fictional-signing-key-not-for-production",
+        },
+    )
+    assert config.mcp is not None
+    assert config.mcp.transport.host == "127.0.0.1"
+    assert not config.auth.trusted_local
+    assert len(config.auth.rules) == 1
+
+
+def test_documentation_relative_links_exist() -> None:
+    documents = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]
+    for document in documents:
+        for target in re.findall(r"\[[^]]+\]\(([^)]+)\)", document.read_text()):
+            path = target.split("#", 1)[0]
+            if not path or "://" in path or path.startswith("mailto:"):
+                continue
+            assert (document.parent / path).exists(), (document, target)
+
+
+def test_documented_package_imports() -> None:
+    exports = {
+        "auth": "OIDCConfig OIDCVerifier PrincipalResolver ACLRule AuthService",
+        "cli": "main load_config AppConfig build_services ServiceBundle",
+        "db": (
+            "DatabaseConfig IndexRepository SQLiteIndexRepository "
+            "initialize_repository open_repository"
+        ),
+        "fs": "VaultFS MarkdownInventory UnsafePath ConcurrentModification",
+        "ingest": "IngestPipeline IngestConfig DocumentContext VaultWatcher",
+        "mcp": "MCPServerConfig MCPTransportConfig create_server register_tools run_server",
+        "models": (
+            "Principal ResourceScope SearchRequest SearchResult IndexedDocument Chunk "
+            "IngestReport ScanResult canonical_relative_path canonical_sha256"
+        ),
+        "scan": "ScanEngine ScannerConfig SecretHeuristicScanner Auditor AttributeHook",
+        "text": (
+            "parse_markdown serialize_markdown chunk_markdown ChunkOptions "
+            "KeywordTokenizer EmbeddingConfig create_embedder"
+        ),
+        "vault": "VaultService FreshnessBudget ScanDisclosurePolicy DocumentResult WriteResult",
+    }
+    for package, names in exports.items():
+        module = importlib.import_module(f"matlock_{package}")
+        for name in names.split():
+            assert hasattr(module, name), (package, name)
