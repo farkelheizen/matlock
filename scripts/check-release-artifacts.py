@@ -11,6 +11,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def internal_requirements(requirements: list[str]) -> set[str]:
+    return {
+        "".join(requirement.split(";", 1)[0].split())
+        for requirement in requirements
+        if requirement.lower().startswith("matlock-")
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
@@ -24,6 +32,10 @@ def main() -> None:
         with manifest.open("rb") as stream:
             project = tomllib.load(stream)["project"]
         name, version = project["name"], project["version"]
+        requirements = list(project["dependencies"])
+        for extra in project.get("optional-dependencies", {}).values():
+            requirements.extend(extra)
+        expected_requirements = internal_requirements(requirements)
         normalized = name.replace("-", "_")
         wheel = f"{normalized}-{version}-py3-none-any.whl"
         sdist = f"{normalized}-{version}.tar.gz"
@@ -34,6 +46,11 @@ def main() -> None:
             )
             if metadata["Name"] != name or metadata["Version"] != version:
                 raise SystemExit(f"Invalid wheel metadata for {name}")
+            if (
+                internal_requirements(metadata.get_all("Requires-Dist", []))
+                != expected_requirements
+            ):
+                raise SystemExit(f"Invalid wheel internal dependencies for {name}")
             if name == "matlock-cli":
                 entries = configparser.ConfigParser()
                 entries.read_string(
@@ -48,6 +65,11 @@ def main() -> None:
             metadata = email.message_from_bytes(member.read())
             if metadata["Name"] != name or metadata["Version"] != version:
                 raise SystemExit(f"Invalid source metadata for {name}")
+            if (
+                internal_requirements(metadata.get_all("Requires-Dist", []))
+                != expected_requirements
+            ):
+                raise SystemExit(f"Invalid source internal dependencies for {name}")
 
     actual_files = {
         path.name
