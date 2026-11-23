@@ -1,0 +1,21 @@
+# Agent instructions
+
+## Workspace and local context
+
+- Work from `matlock.code-workspace`, including the `matlock3 source` and `matlock3 docs` folders. If the workspace or required folders cannot be verified or accessed, ask before proceeding.
+- Consult relevant `matlock3 docs` for project design and planning. Consult `docs_local/` when present for applicable local requirements. If required guidance is unavailable or conflicts, ask for clarification.
+- Treat local requirements, plans, logs, workspace configuration, and side-loaded documentation as local-only. Do not copy their contents into source-controlled artifacts or add them to source control. Keep `docs_local/`, planning files, and the workspace file ignored.
+- Consult related workspace folders when relevant; ask before modifying another project or local documentation.
+
+## Planning and design
+
+- Use `planning-with-files` for nontrivial work and keep an active, task-specific plan current. Keep planning artifacts out of source control.
+- Prefer the simplest design that meets the requirements. Avoid speculative features and abstractions. Provide customization hooks at clear, justified extension boundaries.
+- Respect package responsibilities and dependency direction. Reuse existing patterns; ask before adding dependencies or making breaking public-interface changes.
+
+## Implementation and verification
+
+- Preserve unrelated work and make focused changes. Maintain released documentation in `docs/` when behavior changes, and update `docs/CHANGELOG.md` under Unreleased for notable changes.
+- Preserve security and privacy boundaries, particularly authentication, authorization, filesystem access, and private content. Fail closed and test changes to those boundaries.
+- Run focused tests and checks appropriate to each change; broaden validation when warranted. Report checks that could not be run.
+- During autonomous work, create focused commits at coherent, verified milestones. Do not include unrelated or local-only changes.
