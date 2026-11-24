@@ -119,7 +119,8 @@ class MCPAuthTests(unittest.TestCase):
         client = OAuthClientInformationFull(
             client_id="fictional-client",
             redirect_uris=[
-                AnyUrl("https://user:password@example.test/private?token=secret#fragment")
+                AnyUrl("https://user:password@example.test/private?token=secret#fragment"),
+                AnyUrl("https://example.test/empty?#"),
             ],
             token_endpoint_auth_method="none",
         )
@@ -136,17 +137,25 @@ class MCPAuthTests(unittest.TestCase):
                     with self.assertRaises(RegistrationError):
                         asyncio.run(provider.register_client(client))
         event = json.loads(logs.records[0].getMessage())
-        self.assertEqual(event["submitted_count"], 1)
-        self.assertEqual(event["rejected_count"], 1)
+        self.assertEqual(event["submitted_count"], 2)
+        self.assertEqual(event["rejected_count"], 2)
         self.assertEqual(
             event["rejected_redirects"],
             [
                 {
                     "redirect": "https://example.test/private",
                     "truncated": False,
+                    "userinfo_omitted": True,
                     "query_omitted": True,
                     "fragment_omitted": True,
-                }
+                },
+                {
+                    "redirect": "https://example.test/empty",
+                    "truncated": False,
+                    "userinfo_omitted": False,
+                    "query_omitted": True,
+                    "fragment_omitted": True,
+                },
             ],
         )
 

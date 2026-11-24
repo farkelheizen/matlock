@@ -176,8 +176,9 @@ class MCPGoogleProvider(GoogleProvider):
                         {
                             "redirect": redacted[:_REDIRECT_LOG_LENGTH],
                             "truncated": len(redacted) > _REDIRECT_LOG_LENGTH,
-                            "query_omitted": bool(parsed.query),
-                            "fragment_omitted": bool(parsed.fragment),
+                            "userinfo_omitted": "@" in parsed.netloc,
+                            "query_omitted": "?" in uri.partition("#")[0],
+                            "fragment_omitted": "#" in uri,
                         }
                     )
                 _LOGGER.warning(
