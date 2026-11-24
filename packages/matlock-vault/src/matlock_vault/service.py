@@ -69,7 +69,7 @@ from .models import (
 )
 
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
-_CHUNK_ID = re.compile(r"[a-f0-9]{24}\Z")
+_CHUNK_ID = re.compile(r"(?:[a-f0-9]{24}|[a-f0-9]{64})\Z")
 _CURSOR_SIGNATURE_SIZE = hashlib.sha256().digest_size
 
 
@@ -647,7 +647,7 @@ class VaultService:
     def get_chunk(self, chunk_id: str, principal: Principal | None = None) -> Chunk:
         self._validate_principal(principal)
         if not isinstance(chunk_id, str) or _CHUNK_ID.fullmatch(chunk_id) is None:
-            raise ValueError("chunk_id must be a 24-character hexadecimal identifier")
+            raise ValueError("chunk_id must be a 24- or 64-character hexadecimal identifier")
         budget = self._new_budget()
         with self.repository.read_snapshot() as snapshot:
             chunk = snapshot.get_chunk(chunk_id)

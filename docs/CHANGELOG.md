@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix `get_chunk` to accept the 64-character IDs returned by indexed search.
 - Log sanitized OAuth client-registration failure categories without request data.
 - Add opt-in, query-redacted rejected redirect diagnostics for private troubleshooting.
 - Add `matlock --version` to report the installed CLI version without configuration.

@@ -27,7 +27,14 @@ from matlock_models import (
     ResourceScope,
     SearchRequest,
 )
-from matlock_text import Embedder, KeywordTokenizer, Tokenizer, parse_markdown, serialize_markdown
+from matlock_text import (
+    Embedder,
+    KeywordTokenizer,
+    Tokenizer,
+    chunk_markdown,
+    parse_markdown,
+    serialize_markdown,
+)
 from matlock_vault import (
     AccessDenied,
     DocumentNotFound,
@@ -365,6 +372,20 @@ class VaultTests(unittest.TestCase):
 
         self.assertEqual(result.values, ("public",))
         self.assertEqual(result.total_count, 1)
+
+    def test_get_chunk_accepts_identifier_returned_by_search(self) -> None:
+        document, _, _ = self.add_document("notes/chunk.md", "searchable starlight")
+        chunks = chunk_markdown(document.path, document.body, KeywordTokenizer())
+        self.repository.replace_document(document, chunks)
+
+        result = self.service.search(SearchRequest(query="starlight", mode="fts"))
+        chunk = result.candidates[0].chunk
+        self.assertIsNotNone(chunk)
+        assert chunk is not None
+        self.assertEqual(self.service.get_chunk(chunk.chunk_id), chunk)
+        for invalid_id in ("a" * 63, "a" * 65, "z" * 64):
+            with self.subTest(chunk_id=invalid_id), self.assertRaises(ValueError):
+                self.service.get_chunk(invalid_id)
 
     def test_scanner_disclosure_fails_closed_for_search_chunk_and_full_read(self) -> None:
         document, chunk, _ = self.add_document(
