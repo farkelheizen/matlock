@@ -1,11 +1,25 @@
 from __future__ import annotations
 
+import json
+
 from fastmcp import FastMCP
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import MCPTransportConfig
-from .controls import configure_safe_logging
+from .controls import AccessEvents, configure_safe_logging
+
+_REGISTRATION_ERRORS = frozenset(
+    {
+        "invalid_request",
+        "invalid_redirect_uri",
+        "invalid_client_metadata",
+        "invalid_software_statement",
+        "unapproved_software_statement",
+        "server_error",
+    }
+)
+_MAX_ERROR_BYTES = 4096
 
 
 class RequestSizeLimit:
@@ -80,6 +94,52 @@ class RequestSizeLimit:
         await self.app(scope, replay, send)
 
 
+class RegistrationFailureEvents:
+    def __init__(self, app: ASGIApp, events: AccessEvents | None = None) -> None:
+        self.app = app
+        self.events = events if events is not None else AccessEvents()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/register":
+            await self.app(scope, receive, send)
+            return
+
+        status = 0
+        body: bytearray | None = bytearray()
+
+        async def capture(message: Message) -> None:
+            nonlocal status, body
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body" and 400 <= status <= 599:
+                part = message.get("body", b"")
+                if body is not None:
+                    if len(body) + len(part) <= _MAX_ERROR_BYTES:
+                        body.extend(part)
+                    else:
+                        body = None
+                if not message.get("more_body", False):
+                    error = "unavailable"
+                    if body is not None:
+                        try:
+                            data = json.loads(body)
+                        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+                            pass
+                        else:
+                            code = data.get("error") if isinstance(data, dict) else None
+                            error = (
+                                code
+                                if isinstance(code, str) and code in _REGISTRATION_ERRORS
+                                else "other"
+                            )
+                    self.events.emit(
+                        {"event": "oauth_registration_failure", "status": status, "error": error}
+                    )
+            await send(message)
+
+        await self.app(scope, receive, capture)
+
+
 def run_server(server: FastMCP, transport_config: MCPTransportConfig) -> None:
     if not isinstance(server, FastMCP):
         raise TypeError("server must be a FastMCP instance")
@@ -94,10 +154,11 @@ def run_server(server: FastMCP, transport_config: MCPTransportConfig) -> None:
         show_banner=False,
         log_level="warning",
         middleware=[
+            Middleware(RegistrationFailureEvents),
             Middleware(
                 RequestSizeLimit,
                 max_bytes=transport_config.max_request_bytes,
-            )
+            ),
         ],
         uvicorn_config={
             "access_log": False,

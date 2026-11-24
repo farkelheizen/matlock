@@ -80,6 +80,14 @@ the defaults are 8 MiB and 60 calls/minute. Forwarded headers do not establish
 identity, and the server disables proxy-header trust. Google is the initial
 provider scope; do not assume other OIDC providers are supported as deployments.
 
+OAuth client registration HTTP failures produce a JSON event on standard error with
+the HTTP status and a fixed error category. The event excludes redirect URIs,
+request bodies, credentials, and provider error descriptions. An
+`invalid_redirect_uri` category means a requested client redirect was not
+allowed; compare the exact client URI with `allowed_redirect_uris` privately.
+`other` or `unavailable` means the response did not contain a recognized error
+category.
+
 ## Validate and stop
 
 Run the [acceptance checklist](../demos/gemini-cloudflare-oidc-acceptance.md)
