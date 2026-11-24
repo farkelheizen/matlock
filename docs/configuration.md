@@ -91,6 +91,7 @@ are validated at startup. Hooks are trusted code. Scan prompts must contain
 | `MATLOCK_MCP_BASE_URL`, `MATLOCK_MCP_STATE_DIR` | Public HTTPS origin and OAuth state directory. |
 | `MATLOCK_MCP_ALLOWED_REDIRECT_URIS`, `MATLOCK_MCP_ENABLED_TOOLS`, `MATLOCK_GOOGLE_ALLOWED_EMAILS` | Comma-separated lists. |
 | `MATLOCK_MCP_RATE_LIMIT_PER_MINUTE` | Positive per-minute limit. |
+| `MATLOCK_MCP_DIAGNOSTIC_REDIRECTS` | Set to `1` to log rejected redirect origins and paths for troubleshooting; `0` or unset disables it. See the deployment guide's privacy warning. |
 | `MATLOCK_GOOGLE_CLIENT_ID` | Google OAuth client ID. |
 | `MATLOCK_GOOGLE_CLIENT_SECRET`, `MATLOCK_MCP_SIGNING_KEY` | Required secrets for remote MCP; signing key must be at least 32 characters. |
 | `MATLOCK_FILE_ACL_POLICY_PATH` | Separate TOML ACL rules file. |

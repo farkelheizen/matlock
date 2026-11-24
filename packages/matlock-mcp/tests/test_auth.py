@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import stat
 import tempfile
 import unittest
 from pathlib import Path
 from time import time
+from unittest.mock import patch
 
 from fastmcp.server.auth.auth import AccessToken
 from matlock_auth import AuthService, OIDCConfig, OIDCVerifier, PrincipalResolver
@@ -16,6 +19,9 @@ from matlock_mcp.auth import (
     verified_google_email,
 )
 from matlock_mcp.config import MCPServerConfig
+from mcp.server.auth.provider import RegistrationError
+from mcp.shared.auth import OAuthClientInformationFull
+from pydantic import AnyUrl
 
 
 def server_config(state_dir: Path) -> MCPServerConfig:
@@ -108,6 +114,47 @@ class MCPAuthTests(unittest.TestCase):
         self.assertFalse(_redirect_allowed("https://evil.example.test/callback", patterns))
         self.assertFalse(_redirect_allowed("http://localhost:54321/other", patterns))
         self.assertFalse(_redirect_allowed("http://localhost:54321/callback?next=evil", patterns))
+
+    def test_redirect_diagnostics_are_opt_in_and_redact_sensitive_url_components(self) -> None:
+        client = OAuthClientInformationFull(
+            client_id="fictional-client",
+            redirect_uris=[
+                AnyUrl("https://user:password@example.test/private?token=secret#fragment")
+            ],
+            token_endpoint_auth_method="none",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            config = server_config(Path(temporary) / "state")
+            with patch.dict(os.environ, {"MATLOCK_MCP_DIAGNOSTIC_REDIRECTS": "0"}):
+                provider = MCPGoogleProvider(config)
+                with self.assertNoLogs("matlock_mcp.auth", level="WARNING"):
+                    with self.assertRaises(RegistrationError):
+                        asyncio.run(provider.register_client(client))
+            with patch.dict(os.environ, {"MATLOCK_MCP_DIAGNOSTIC_REDIRECTS": "1"}):
+                provider = MCPGoogleProvider(config)
+                with self.assertLogs("matlock_mcp.auth", level="WARNING") as logs:
+                    with self.assertRaises(RegistrationError):
+                        asyncio.run(provider.register_client(client))
+        event = json.loads(logs.records[0].getMessage())
+        self.assertEqual(event["submitted_count"], 1)
+        self.assertEqual(event["rejected_count"], 1)
+        self.assertEqual(
+            event["rejected_redirects"],
+            [
+                {
+                    "redirect": "https://example.test/private",
+                    "truncated": False,
+                    "query_omitted": True,
+                    "fragment_omitted": True,
+                }
+            ],
+        )
+
+    def test_redirect_diagnostics_reject_invalid_setting(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.dict(os.environ, {"MATLOCK_MCP_DIAGNOSTIC_REDIRECTS": "yes"}):
+                with self.assertRaisesRegex(ValueError, "must be 0 or 1"):
+                    MCPGoogleProvider(server_config(Path(temporary) / "state"))
 
 
 if __name__ == "__main__":

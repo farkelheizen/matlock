@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Log sanitized OAuth client-registration failure categories without request data.
+- Add opt-in, query-redacted rejected redirect diagnostics for private troubleshooting.
 - Add `matlock --version` to report the installed CLI version without configuration.
 - Add user guides, package references, release and deployment runbooks, and tested fictional offline and simulated MCP demos.
 - Set all ten package versions and internal requirements to the coordinated 3.0.0 release train.
