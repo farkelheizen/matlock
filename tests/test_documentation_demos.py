@@ -83,9 +83,11 @@ def test_simulated_mcp_demo() -> None:
         text=True,
         check=True,
     )
-    payload = json.loads(result.stdout)
+    lines = result.stdout.splitlines()
+    payload = json.loads(lines[0])
     assert payload["total_count"] == 1
     assert payload["results"][0]["source_file"] == "comet.md"
+    assert json.loads(lines[1]) == ["mcp-demo", "observatory"]
 
 
 def test_documented_remote_config_validates_without_network(tmp_path: Path) -> None:

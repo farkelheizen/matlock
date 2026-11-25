@@ -11,9 +11,11 @@ uv run --offline --locked --all-packages python docs/demos/simulated_mcp.py
 ```
 
 The program creates and removes its own temporary vault and index. It registers
-only `full_text_search`, supplies a deliberately fabricated principal directly
-to the request context, and runs an in-process FastMCP client. It bypasses
-authentication middleware deliberately; never copy that shortcut into a
-deployment. The JSON has `total_count` 1 and
-`results[0].source_file = "comet.md"`. Remaining fields, such as scores, are
-not promised to be stable. CI checks the count and path.
+`full_text_search` and `get_distinct_metadata_strings`, supplies a deliberately
+fabricated principal directly to the request context, and runs an in-process
+FastMCP client. It bypasses authentication middleware deliberately; never copy
+that shortcut into a deployment. The first JSON line has `total_count` 1 and
+`results[0].source_file = "comet.md"`; the second is the bare array
+`["mcp-demo","observatory"]` from the `projects` metadata in both fixture
+documents. Remaining search fields, such as scores, are not promised to be
+stable. CI checks the search count/path and exact array result.

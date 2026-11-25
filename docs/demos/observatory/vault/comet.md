@@ -2,6 +2,8 @@
 title: Comet watch
 project: observatory
 category: observation
+projects: [observatory, mcp-demo]
+tags: [comet, demo]
 ---
 # Comet watch
 
