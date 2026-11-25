@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from dataclasses import asdict
 from typing import Any
 
 from fastmcp import FastMCP
+from fastmcp.tools.tool import ToolResult
 from matlock_auth import AuthService
 from matlock_models import (
     Chunk,
@@ -13,6 +15,7 @@ from matlock_models import (
     SearchResult,
 )
 from matlock_vault import DistinctMetadataResult, DocumentResult, VaultService, WriteResult
+from mcp.types import TextContent
 
 from .config import ALL_TOOLS, ToolSelection
 from .controls import require_principal
@@ -193,6 +196,12 @@ def register_tools(
             )
         )
 
+    def get_distinct_metadata_strings(field: str) -> ToolResult:
+        """List distinct string elements in an array-valued metadata path."""
+        values = vault.get_distinct_metadata_strings(field, require_principal())
+        content = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+        return ToolResult(content=[TextContent(type="text", text=content)])
+
     def get_chunk(chunk_id: str) -> dict[str, object]:
         """Retrieve an authorized, current indexed chunk."""
         return _chunk_result(vault.get_chunk(chunk_id, require_principal()))
@@ -232,6 +241,7 @@ def register_tools(
             semantic_search,
             hybrid_knowledge_search,
             get_distinct_metadata,
+            get_distinct_metadata_strings,
             get_chunk,
             get_document,
             put_document,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
 from hashlib import sha256
 from pathlib import Path
@@ -43,7 +44,7 @@ class MCPRegistrationTests(unittest.TestCase):
             allowed_emails=frozenset({"alice@example.test"}),
             allowed_redirect_uris=("http://localhost:*/callback",),
             state_dir=Path("/tmp/matlock-mcp-registration-test"),
-            enabled_tools=frozenset({"metadata_search"}),
+            enabled_tools=frozenset({"get_distinct_metadata_strings"}),
         )
         server = FastMCP("registration-test", tasks=False)
         server.add_middleware(CallControls(server, auth, config, RollingLimiter(10)))
@@ -51,11 +52,14 @@ class MCPRegistrationTests(unittest.TestCase):
 
         async def call_without_identity() -> None:
             async with Client(server) as client:
-                await client.call_tool("metadata_search", {})
+                await client.call_tool(
+                    "get_distinct_metadata_strings",
+                    {"field": "projects"},
+                )
 
         with self.assertRaises(ToolError):
             asyncio.run(call_without_identity())
-        vault.search.assert_not_called()
+        vault.get_distinct_metadata_strings.assert_not_called()
 
     def test_registered_tools_map_arguments_and_results_and_hide_disabled_tools(self) -> None:
         auth = make_auth()
@@ -71,6 +75,7 @@ class MCPRegistrationTests(unittest.TestCase):
                 "vector_search",
                 "hybrid_knowledge_search",
                 "get_distinct_metadata",
+                "get_distinct_metadata_strings",
                 "get_chunk",
                 "get_document",
                 "put_document",
@@ -102,6 +107,7 @@ class MCPRegistrationTests(unittest.TestCase):
                     "vector_search",
                     "hybrid_knowledge_search",
                     "get_distinct_metadata",
+                    "get_distinct_metadata_strings",
                     "get_chunk",
                     "get_document",
                     "put_document",
@@ -176,8 +182,68 @@ class MCPRegistrationTests(unittest.TestCase):
                 )
                 with self.assertRaises(ToolError):
                     await client.call_tool("full_text_search", {"keyword_query": "hidden"})
+                with self.assertRaises(ToolError):
+                    await client.call_tool(
+                        "get_distinct_metadata_strings",
+                        {"field": "projects"},
+                    )
 
         asyncio.run(check_discovery_and_call())
+
+    def test_distinct_metadata_strings_returns_bare_json_array(self) -> None:
+        auth = make_auth()
+        vault = Mock()
+        vault.auth_service = auth
+        vault.trusted_local = False
+        vault.get_distinct_metadata_strings.side_effect = [("alpha", "beta"), ()]
+        server = FastMCP("registration-test", tasks=False)
+        register_tools(
+            server,
+            vault,
+            ToolSelection(frozenset({"get_distinct_metadata_strings"})),
+            auth,
+        )
+        principal = Principal(
+            "alice@example.test",
+            "https://accounts.google.com",
+            frozenset({"reader"}),
+        )
+        token = current_principal.set(principal)
+        try:
+            asyncio.run(self._exercise_distinct_metadata_strings(server))
+        finally:
+            current_principal.reset(token)
+
+        self.assertEqual(
+            vault.get_distinct_metadata_strings.call_args_list,
+            [
+                (("projects", principal), {}),
+                (("tags", principal), {}),
+            ],
+        )
+
+    async def _exercise_distinct_metadata_strings(self, server: FastMCP) -> None:
+        async with Client(server) as client:
+            tools = await client.list_tools()
+            tool = next(tool for tool in tools if tool.name == "get_distinct_metadata_strings")
+            self.assertEqual(set(tool.inputSchema["properties"]), {"field"})
+            self.assertEqual(tool.inputSchema["required"], ["field"])
+
+            for field, expected in (
+                ("projects", ["alpha", "beta"]),
+                ("tags", []),
+            ):
+                result = await client.call_tool(
+                    "get_distinct_metadata_strings",
+                    {"field": field},
+                )
+                self.assertIsNone(result.structured_content)
+                self.assertEqual(len(result.content), 1)
+                self.assertEqual(json.loads(result.content[0].text), expected)
+                self.assertEqual(
+                    result.content[0].text,
+                    json.dumps(expected, ensure_ascii=False, separators=(",", ":")),
+                )
 
     def test_document_and_chunk_tool_names_map_to_vault_operations(self) -> None:
         auth = make_auth()

@@ -644,6 +644,54 @@ class VaultService:
             field, tuple(result_page), len(ordered_values), next_cursor, False
         )
 
+    def get_distinct_metadata_strings(
+        self,
+        field: str,
+        principal: Principal | None = None,
+    ) -> tuple[str, ...]:
+        self._validate_principal(principal)
+        if not isinstance(field, str) or len(field) > 128 or _FIELD.fullmatch(field) is None:
+            raise ValueError("field must contain dot-separated identifiers")
+        values: set[str] = set()
+        budget = self._new_budget()
+        with self.repository.read_snapshot() as snapshot:
+            page_cursor: str | None = None
+            seen_cursors: set[str] = set()
+            visibility: dict[str, bool] = {}
+            while True:
+                page = snapshot.distinct_metadata_candidates(
+                    field, page_cursor, _CANDIDATE_PAGE_SIZE
+                )
+                for candidate in page.candidates:
+                    path = candidate.document.path
+                    is_visible = visibility.get(path)
+                    if is_visible is None:
+                        try:
+                            is_visible = self._is_document_visible(
+                                snapshot,
+                                candidate.document,
+                                principal,
+                                Action.SEARCH,
+                                budget,
+                                require_all_chunks=True,
+                            )
+                        except AccessDenied:
+                            is_visible = False
+                        visibility[path] = is_visible
+                    if not is_visible:
+                        continue
+                    value = self._field_value(candidate.document.effective_metadata, field)
+                    if isinstance(value, list):
+                        values.update(element for element in value if isinstance(element, str))
+                next_cursor = page.next_cursor
+                if next_cursor is None:
+                    break
+                if next_cursor in seen_cursors or next_cursor == page_cursor:
+                    raise VaultError("index returned a non-advancing distinct cursor")
+                seen_cursors.add(next_cursor)
+                page_cursor = next_cursor
+        return tuple(sorted(values))
+
     def get_chunk(self, chunk_id: str, principal: Principal | None = None) -> Chunk:
         self._validate_principal(principal)
         if not isinstance(chunk_id, str) or _CHUNK_ID.fullmatch(chunk_id) is None:

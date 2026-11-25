@@ -373,6 +373,146 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(result.values, ("public",))
         self.assertEqual(result.total_count, 1)
 
+    def test_distinct_metadata_strings_merges_and_sorts_exact_string_elements(self) -> None:
+        self.add_document(
+            "a.md",
+            "first",
+            {
+                "projects": [
+                    "matlock3",
+                    "matlock2",
+                    "matlock3",
+                    1,
+                    1.5,
+                    None,
+                    False,
+                    {},
+                    ["nested"],
+                    "",
+                    " ",
+                    "Tag",
+                    "tag",
+                ],
+                "tags": ["MCP", "mcp", "MCP", 7],
+            },
+        )
+        self.add_document(
+            "b.md",
+            "second",
+            {
+                "projects": ["matlock2", "alpha", " Matlock3 "],
+                "tags": ["metadata", "mcp"],
+            },
+        )
+
+        self.assertEqual(
+            self.service.get_distinct_metadata_strings("projects"),
+            ("", " ", " Matlock3 ", "Tag", "alpha", "matlock2", "matlock3", "tag"),
+        )
+        self.assertEqual(
+            self.service.get_distinct_metadata_strings("tags"),
+            ("MCP", "mcp", "metadata"),
+        )
+
+    def test_distinct_metadata_strings_ignores_missing_and_non_array_values(self) -> None:
+        self.add_document("missing.md", "missing", {"other": ["ignored"]})
+        self.add_document("null.md", "null", {"projects": None})
+        self.add_document("scalar.md", "scalar", {"projects": "not-an-array"})
+        self.add_document("object.md", "object", {"projects": {"name": "ignored"}})
+        self.add_document("empty.md", "empty", {"projects": []})
+
+        self.assertEqual(self.service.get_distinct_metadata_strings("projects"), ())
+
+    def test_distinct_metadata_strings_supports_nested_paths_and_existing_validation(self) -> None:
+        self.add_document(
+            "nested.md",
+            "nested",
+            {"project": {"labels": ["Beta", "alpha", "Beta"]}},
+        )
+
+        self.assertEqual(
+            self.service.get_distinct_metadata_strings("project.labels"),
+            ("Beta", "alpha"),
+        )
+        for field in ("project..labels", "x" * 129):
+            with self.subTest(field=field), self.assertRaisesRegex(
+                ValueError, "dot-separated identifiers"
+            ):
+                self.service.get_distinct_metadata_strings(field)
+
+    def test_distinct_metadata_strings_scans_all_candidate_pages(self) -> None:
+        for index in range(5):
+            self.add_document(
+                f"{index}.md",
+                f"document {index}",
+                {"projects": [f"project-{index}"]},
+            )
+
+        with patch("matlock_vault.service._CANDIDATE_PAGE_SIZE", 2):
+            values = self.service.get_distinct_metadata_strings("projects")
+
+        self.assertEqual(
+            values,
+            ("project-0", "project-1", "project-2", "project-3", "project-4"),
+        )
+
+    def test_distinct_metadata_strings_excludes_stale_documents(self) -> None:
+        self.add_document("stale.md", "old", {"projects": ["stale"]})
+        self.add_document("fresh.md", "current", {"projects": ["current"]})
+        self.external_write("stale.md", "changed", {"projects": ["stale"]})
+
+        self.assertEqual(
+            self.service.get_distinct_metadata_strings("projects"),
+            ("current",),
+        )
+
+    def test_distinct_metadata_strings_excludes_denied_documents(self) -> None:
+        self.add_document("private/a.md", "private", {"projects": ["hidden", "shared"]})
+        self.add_document("public/b.md", "public", {"projects": ["allowed", "shared"]})
+        auth = AuthService(
+            OIDCVerifier(
+                OIDCConfig(
+                    issuer="https://accounts.google.com",
+                    audience="matlock-test-client",
+                    jwks_uri="https://www.googleapis.com/oauth2/v3/certs",
+                )
+            ),
+            PrincipalResolver({"alice@example.com": {"reader"}}),
+            (
+                ACLRule(
+                    "role:reader",
+                    frozenset({Action.SEARCH, Action.READ}),
+                    RuleEffect.ALLOW,
+                    path_prefix="public",
+                ),
+                ACLRule(
+                    "*",
+                    frozenset({Action.SEARCH, Action.READ}),
+                    RuleEffect.DENY,
+                    path_prefix="private",
+                ),
+            ),
+        )
+        principal = Principal(
+            "alice@example.com",
+            "https://accounts.google.com",
+            frozenset({"reader"}),
+        )
+        service = self.make_service(auth_service=auth)
+
+        self.assertEqual(
+            service.get_distinct_metadata_strings("projects", principal),
+            ("allowed", "shared"),
+        )
+
+    def test_distinct_metadata_strings_fails_when_freshness_budget_is_exhausted(self) -> None:
+        self.add_document("a.md", "first", {"projects": ["first"]})
+        self.add_document("b.md", "second", {"projects": ["second"]})
+        service = self.make_service(freshness_budget=FreshnessBudget(max_files=1))
+
+        with self.assertRaises(ResourceExhausted):
+            service.get_distinct_metadata_strings("projects")
+
     def test_get_chunk_accepts_identifier_returned_by_search(self) -> None:
         document, _, _ = self.add_document("notes/chunk.md", "searchable starlight")
         chunks = chunk_markdown(document.path, document.body, KeywordTokenizer())
@@ -389,7 +529,9 @@ class VaultTests(unittest.TestCase):
 
     def test_scanner_disclosure_fails_closed_for_search_chunk_and_full_read(self) -> None:
         document, chunk, _ = self.add_document(
-            "notes/a.md", "secret-free text", {"project": "alpha"}
+            "notes/a.md",
+            "secret-free text",
+            {"project": "alpha", "projects": ["visible"]},
         )
         blocked_chunk = Chunk(
             chunk_id=digest("notes/a.md:blocked")[:24],
@@ -402,6 +544,7 @@ class VaultTests(unittest.TestCase):
         service = self.make_service(disclosure_policy=ScanDisclosurePolicy(_SCAN_FINGERPRINT))
         request = SearchRequest(mode="metadata")
         self.assertEqual(service.search(request).total_count, 0)
+        self.assertEqual(service.get_distinct_metadata_strings("projects"), ())
         with self.assertRaises(DocumentNotFound):
             service.get_document(document.path)
 
@@ -423,9 +566,11 @@ class VaultTests(unittest.TestCase):
         self.repository.set_attributes("chunk", chunk.content_sha256, clean_scan)
         self.repository.set_attributes("chunk", blocked_chunk.content_sha256, clean_scan)
         self.assertEqual(service.search(request).total_count, 0)
+        self.assertEqual(service.get_distinct_metadata_strings("projects"), ())
 
         self.repository.set_attributes("document", document.body_sha256, clean_scan)
         self.assertEqual(service.search(request).total_count, 1)
+        self.assertEqual(service.get_distinct_metadata_strings("projects"), ("visible",))
         self.assertEqual(service.get_chunk(chunk.chunk_id), chunk)
         self.assertEqual(service.get_document(document.path).body, "secret-free text")
 
@@ -441,6 +586,7 @@ class VaultTests(unittest.TestCase):
             },
         )
         self.assertEqual(service.search(request).total_count, 0)
+        self.assertEqual(service.get_distinct_metadata_strings("projects"), ())
         self.assertEqual(service.get_distinct_metadata("project").total_count, 0)
         self.assertEqual(service.get_chunk(chunk.chunk_id), chunk)
         with self.assertRaises(DocumentNotFound):
