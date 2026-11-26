@@ -76,6 +76,39 @@ def test_offline_observatory_demo(tmp_path: Path) -> None:
     assert run("search", "sparkles")["total_count"] == 1
 
 
+def test_documented_snapshot_recovery_demo(tmp_path: Path) -> None:
+    document = (ROOT / "docs" / "demos" / "snapshot-recovery.md").read_text()
+    commands = document.split("```sh\n", 1)[1].split("\n```", 1)[0]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("MATLOCK_")}
+    env["TMPDIR"] = str(tmp_path)
+    result = subprocess.run(
+        ["sh", "-eu", "-c", commands],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payloads = [json.loads(line) for line in result.stdout.splitlines()]
+
+    assert payloads[0]["status"] == "initialized"
+    assert payloads[1]["processed"] == 2
+    assert payloads[2]["processed"] == 1
+    assert payloads[3]["total_count"] == 0
+    history = payloads[4]
+    assert history["count"] == 2
+    before_sha = history["events"][0]["snapshot_sha256"]
+    after_sha = history["events"][1]["snapshot_sha256"]
+    assert before_sha != after_sha
+    assert "-The comet sparkles" in payloads[5]["diff"]
+    assert "+The comet drifts behind the moon." in payloads[5]["diff"]
+    assert payloads[6]["version"] == before_sha
+    assert payloads[7]["total_count"] == 1
+    assert payloads[8]["count"] == 1
+    assert payloads[8]["events"][0]["restored_from_sha256"] == before_sha
+    assert payloads[9]["dry_run"] is True
+
+
 def test_simulated_mcp_demo() -> None:
     result = subprocess.run(
         [sys.executable, str(ROOT / "docs" / "demos" / "simulated_mcp.py")],
@@ -123,6 +156,10 @@ def test_documented_package_imports() -> None:
     exports = {
         "auth": "OIDCConfig OIDCVerifier PrincipalResolver ACLRule AuthService",
         "cli": "main load_config AppConfig build_services ServiceBundle",
+        "history": (
+            "HistoryConfigurationError HistoryError HistoryEvent HistoryIntegrityError "
+            "HistoryLogCorrupt HistoryQuery HistoryStore"
+        ),
         "db": (
             "DatabaseConfig IndexRepository SQLiteIndexRepository "
             "initialize_repository open_repository"

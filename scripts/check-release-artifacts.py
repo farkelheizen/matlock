@@ -26,8 +26,8 @@ def main() -> None:
     expected_files: set[str] = set()
 
     manifests = sorted((ROOT / "packages").glob("*/pyproject.toml"))
-    if len(manifests) != 10:
-        raise SystemExit("Expected exactly ten package manifests")
+    if len(manifests) != 11:
+        raise SystemExit("Expected exactly eleven package manifests")
     for manifest in manifests:
         with manifest.open("rb") as stream:
             project = tomllib.load(stream)["project"]

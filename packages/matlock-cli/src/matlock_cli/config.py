@@ -19,7 +19,19 @@ from matlock_text import ChunkOptions, EmbeddingConfig, TextConfig
 from matlock_vault import FreshnessBudget
 
 _TOP_LEVEL_KEYS = frozenset(
-    {"vault", "database", "text", "ingest", "embedding", "auth", "scan", "mcp", "audit"}
+    {
+        "vault",
+        "state",
+        "history",
+        "database",
+        "text",
+        "ingest",
+        "embedding",
+        "auth",
+        "scan",
+        "mcp",
+        "audit",
+    }
 )
 _SECRET_KEYS = frozenset({"client_secret", "google_client_secret", "signing_key"})
 _ENV_FIELDS: dict[str, tuple[str, ...]] = {
@@ -56,6 +68,18 @@ class DatabaseOptions:
     path: Path
     busy_timeout_ms: int = 5000
     busy_retry_attempts: int = 3
+
+
+@dataclass(frozen=True, slots=True)
+class StateOptions:
+    directory: Path
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryOptions:
+    snapshot_failure_policy: str
+    min_snapshot_age_days: int
+    min_versions_per_path: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +121,8 @@ class HookReferences:
 class AppConfig:
     config_path: Path
     vault: VaultConfig
+    state: StateOptions
+    history: HistoryOptions
     database: DatabaseOptions
     text: TextConfig
     chunking: ChunkOptions
@@ -206,6 +232,45 @@ def load_config(
     if not root.is_dir() or not os.access(root, os.R_OK | os.X_OK):
         raise ConfigurationError("vault.root must be an accessible existing directory")
     vault_id = _optional_string(vault_table.get("vault_id"), "vault.vault_id")
+
+    state_table = _table(merged, "state")
+    _reject_unknown(state_table, {"dir"}, "state")
+    state = StateOptions(
+        _path(state_table.get("dir", ".matlock"), base, "state.dir")
+    )
+
+    history_table = _table(merged, "history")
+    _reject_unknown(
+        history_table,
+        {"snapshot_failure_policy", "min_snapshot_age_days", "min_versions_per_path"},
+        "history",
+    )
+    snapshot_failure_policy = _string(
+        history_table,
+        "snapshot_failure_policy",
+        "best_effort",
+    )
+    if snapshot_failure_policy not in {"best_effort", "fail_closed"}:
+        raise ConfigurationError(
+            "snapshot_failure_policy must be 'best_effort' or 'fail_closed'"
+        )
+    history = HistoryOptions(
+        snapshot_failure_policy=snapshot_failure_policy,
+        min_snapshot_age_days=_integer(
+            history_table,
+            "min_snapshot_age_days",
+            14,
+            1,
+            36500,
+        ),
+        min_versions_per_path=_integer(
+            history_table,
+            "min_versions_per_path",
+            5,
+            1,
+            100000,
+        ),
+    )
 
     database_table = _table(merged, "database")
     _reject_unknown(database_table, {"path", "busy_timeout_ms", "busy_retry_attempts"}, "database")
@@ -586,6 +651,8 @@ def load_config(
     return AppConfig(
         config_path=config_path,
         vault=VaultConfig(root, vault_id),
+        state=state,
+        history=history,
         database=database,
         text=text,
         chunking=chunking,

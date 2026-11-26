@@ -1,14 +1,14 @@
 # Releasing Matlock
 
-Matlock's ten distributions use a **single lockstep version**. The intended
+Matlock's eleven distributions use a **single lockstep version**. The intended
 first release is 3.0.0. Their internal dependencies are pinned to exactly that
 version, including the embedding extra: every release must update and publish
-all ten distributions together. This checkout's version does not itself imply
+all eleven distributions together. This checkout's version does not itself imply
 that packages or a release have been published.
 
 ## Preparation
 
-1. Verify ownership and availability of all ten names on the target PyPI
+1. Verify ownership and availability of all eleven names on the target PyPI
    account. Configure a pending/trusted publisher for each project, referencing
    this repository, `.github/workflows/release.yml`, and the `pypi` environment.
    The names must not be assumed reserved just because they were previously free.
@@ -16,7 +16,7 @@ that packages or a release have been published.
    rules before dispatching. Ensure Actions and OIDC permissions are permitted.
    The workflow is manual, not triggered automatically by a tag; environment
    approval is effective only if protection is configured.
-3. Update all ten manifest versions **and every internal exact requirement**
+3. Update all eleven manifest versions **and every internal exact requirement**
    to the same new version. Run `uv lock` and commit the resulting lockfile.
    Preserve public package names and the CLI entry point.
 4. Review the changelog and document the release's user-visible changes. Run
@@ -30,7 +30,7 @@ that packages or a release have been published.
    uv run --locked python scripts/check-release-artifacts.py release-dist
    ```
 
-   Expect ten wheels and ten source archives. Verify the contents do not
+   Expect eleven wheels and eleven source archives. Verify the contents do not
    include private material, local plans, workspace settings, or credentials.
    Test the wheel installation/CLI in a clean environment with dependencies
    available; inspect package metadata, including internal pins.
@@ -45,7 +45,7 @@ then infrastructure, vault, workers/MCP, and CLI; after all uploads succeed it
 creates a GitHub release with the artifacts. Do not run it on an unreviewed
 commit. No credentials should be committed or printed.
 
-Publishing is **not atomic across ten PyPI projects**. A partial failure may
+Publishing is **not atomic across eleven PyPI projects**. A partial failure may
 leave some immutable files published and no GitHub release. Stop, compare
 published filenames and hashes with the validated artifacts, and resolve the
 remaining uploads deliberately; do not overwrite or blindly rerun conflicting

@@ -5,10 +5,12 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from typing import Literal
 
 from matlock_auth import AuthService
@@ -20,6 +22,7 @@ from matlock_fs import (
     UnsafePath,
     VaultFS,
 )
+from matlock_history import HistoryError, HistoryEvent, HistoryStore
 from matlock_models import (
     Action,
     Chunk,
@@ -54,6 +57,7 @@ from .errors import (
     InvalidCursor,
     PartialCommitError,
     ResourceExhausted,
+    RestoreIndexError,
     VaultConfigurationError,
     VaultError,
     VersionConflict,
@@ -71,6 +75,7 @@ from .models import (
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
 _CHUNK_ID = re.compile(r"(?:[a-f0-9]{24}|[a-f0-9]{64})\Z")
 _CURSOR_SIGNATURE_SIZE = hashlib.sha256().digest_size
+_LOG = logging.getLogger("matlock_vault")
 
 
 class _MissingValue:
@@ -100,10 +105,17 @@ class VaultService:
         attribute_filter_allowlist: Mapping[str, Iterable[str]] | None = None,
         metadata_merge_hook: MetadataMergeHook | None = None,
         read_sanitize_hook: ReadSanitizeHook | None = None,
+        history_store: HistoryStore | None = None,
+        snapshot_failure_policy: str = "best_effort",
+        restore_indexer: Callable[[str], None] | None = None,
     ) -> None:
         canonical_sha256(expected_processing_fingerprint)
         if not isinstance(trusted_local, bool):
             raise TypeError("trusted_local must be a bool")
+        if snapshot_failure_policy not in ("best_effort", "fail_closed"):
+            raise VaultConfigurationError(
+                "snapshot_failure_policy must be best_effort or fail_closed"
+            )
         if (auth_service is None) == (not trusted_local):
             raise VaultConfigurationError(
                 "configure AuthService for remote use or explicitly enable trusted_local"
@@ -112,6 +124,9 @@ class VaultService:
         self.filesystem = filesystem
         self.expected_processing_fingerprint = expected_processing_fingerprint
         self.auth_service = auth_service
+        self.history_store = history_store
+        self.snapshot_failure_policy = snapshot_failure_policy
+        self.restore_indexer = restore_indexer
         self.trusted_local = trusted_local
         self.text_config = text_config
         if query_embedder is not None and (
@@ -179,6 +194,66 @@ class VaultService:
             raise AccessDenied("an authenticated principal is required")
         elif not isinstance(principal, Principal):
             raise TypeError("principal must be a Principal")
+
+    @staticmethod
+    def _history_principal(principal: Principal | None) -> str:
+        if principal is None:
+            return "trusted_local"
+        value = f"{principal.issuer}|{principal.user_name}"
+        normalized = "".join(character for character in value if character.isprintable())[:256]
+        return normalized or "authenticated"
+
+    def _capture_preimage(self, snapshot: FileSnapshot) -> tuple[str | None, bool]:
+        if self.history_store is None:
+            return None, False
+        try:
+            return self.history_store.put_snapshot(snapshot.raw_bytes), False
+        except (HistoryError, OSError) as exc:
+            if self.snapshot_failure_policy == "fail_closed":
+                raise VaultError(
+                    "required pre-image snapshot could not be persisted; mutation was not applied"
+                ) from exc
+            _LOG.warning("pre-image snapshot persistence failed for %s", snapshot.path)
+            return None, True
+
+    def _append_history_event(self, event: HistoryEvent) -> None:
+        if self.history_store is None:
+            return
+        try:
+            self.history_store.record_event(event)
+        except (HistoryError, OSError):
+            _LOG.warning("history event append failed for %s", event.path)
+
+    def _record_mutation(
+        self,
+        *,
+        op: Literal["create", "update", "delete"],
+        path: str,
+        principal: Principal | None,
+        before_sha256: str | None,
+        after_sha256: str | None,
+        snapshot_sha256: str | None,
+        snapshot_failed: bool = False,
+        status: Literal["ok", "partial_commit", "error", "skipped"] = "ok",
+        error_code: str | None = None,
+    ) -> None:
+        if self.history_store is None:
+            return
+        self._append_history_event(
+            HistoryEvent(
+                ts=datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+                source="mcp",
+                op=op,
+                path=path,
+                principal=self._history_principal(principal),
+                before_sha256=before_sha256,
+                after_sha256=after_sha256,
+                status=status,
+                snapshot_sha256=snapshot_sha256,
+                reason="pre-image snapshot persistence failed" if snapshot_failed else None,
+                error_code=error_code or ("snapshot_failed" if snapshot_failed else None),
+            )
+        )
 
     def _preauthorize_path(self, principal: Principal | None, action: Action, path: str) -> bool:
         if self.auth_service is None:
@@ -829,6 +904,7 @@ class VaultService:
             canonical_sha256(expected_version)
         self._require_merge_hook_for_metadata_scopes()
         budget = self._new_budget()
+        preimage_snapshot: FileSnapshot | None = None
         with self.repository.read_snapshot() as snapshot:
             document = snapshot.get_document(path)
             if document is None:
@@ -863,6 +939,7 @@ class VaultService:
                 file_snapshot = budget.snapshots[path]
                 if file_snapshot is None:
                     raise VersionConflict("document version is no longer current")
+                preimage_snapshot = file_snapshot
                 current_scope = self._scope(document)
                 read_allowed = self._authorize(principal, Action.READ, current_scope)
                 write_allowed = self._authorize(principal, Action.WRITE, current_scope)
@@ -883,6 +960,11 @@ class VaultService:
                 serialized = serialize_markdown(final_metadata, next_body, self.text_config)
                 created = False
 
+        snapshot_sha256, snapshot_failed = (
+            self._capture_preimage(preimage_snapshot)
+            if preimage_snapshot is not None
+            else (None, False)
+        )
         if created:
             if self.filesystem.file_exists(path):
                 raise VersionConflict("a file already exists at this path")
@@ -906,6 +988,15 @@ class VaultService:
                 )
             except ConcurrentModification as exc:
                 raise VersionConflict("document version is no longer current") from exc
+        self._record_mutation(
+            op="create" if created else "update",
+            path=path,
+            principal=principal,
+            before_sha256=None if created else expected_version,
+            after_sha256=committed.raw_sha256,
+            snapshot_sha256=snapshot_sha256,
+            snapshot_failed=snapshot_failed,
+        )
         return WriteResult(path, committed.raw_sha256, created)
 
     def delete_document(
@@ -920,6 +1011,7 @@ class VaultService:
         if not self._preauthorize_path(principal, Action.DELETE, path):
             raise AccessDenied("not authorized")
         budget = self._new_budget()
+        preimage_snapshot: FileSnapshot | None = None
         with self.repository.read_snapshot() as snapshot:
             document = snapshot.get_document(path)
             if document is None or document.raw_sha256 != expected_version:
@@ -930,6 +1022,10 @@ class VaultService:
                 raise VersionConflict("document version is no longer current")
             if not self._authorize(principal, Action.DELETE, self._scope(document)):
                 raise AccessDenied("not authorized")
+            preimage_snapshot = budget.snapshots[path]
+            if preimage_snapshot is None:
+                raise VersionConflict("document version is no longer current")
+        snapshot_sha256, snapshot_failed = self._capture_preimage(preimage_snapshot)
         try:
             self.filesystem.delete_file(path, expected_version)
         except (ConcurrentModification, FileUnavailable, UnsafePath) as exc:
@@ -937,4 +1033,111 @@ class VaultService:
         try:
             self.repository.remove_document(path)
         except Exception as exc:
+            self._record_mutation(
+                op="delete",
+                path=path,
+                principal=principal,
+                before_sha256=expected_version,
+                after_sha256=None,
+                snapshot_sha256=snapshot_sha256,
+                snapshot_failed=snapshot_failed,
+                status="partial_commit",
+                error_code="index_cleanup_failed",
+            )
             raise PartialCommitError("file deletion committed but index cleanup failed") from exc
+        self._record_mutation(
+            op="delete",
+            path=path,
+            principal=principal,
+            before_sha256=expected_version,
+            after_sha256=None,
+            snapshot_sha256=snapshot_sha256,
+            snapshot_failed=snapshot_failed,
+        )
+
+    def restore_document(self, path: str, snapshot_sha256: str) -> WriteResult:
+        if not self.trusted_local:
+            raise AccessDenied("restore is only available to trusted-local services")
+        if self.history_store is None or self.restore_indexer is None:
+            raise VaultConfigurationError("restore requires history storage and index catch-up")
+        canonical_relative_path(path)
+        canonical_sha256(snapshot_sha256)
+        raw_bytes = self.history_store.read_snapshot(snapshot_sha256)
+        current_snapshot: FileSnapshot | None
+        if self.filesystem.file_exists(path):
+            current_snapshot = self.filesystem.read_file(path)
+        else:
+            current_snapshot = None
+        preimage_sha256, preimage_failed = (
+            self._capture_preimage(current_snapshot)
+            if current_snapshot is not None
+            else (None, False)
+        )
+        if current_snapshot is None:
+            committed = self.filesystem.write_file_atomic(
+                path,
+                raw_bytes,
+                create_only=True,
+                create_parents=True,
+            )
+        else:
+            committed = self.filesystem.write_file_atomic(
+                path,
+                raw_bytes,
+                expected_sha256=current_snapshot.raw_sha256,
+            )
+        try:
+            self.restore_indexer(path)
+        except RestoreIndexError as exc:
+            self._record_restore(
+                path=path,
+                before_sha256=None if current_snapshot is None else current_snapshot.raw_sha256,
+                after_sha256=committed.raw_sha256,
+                snapshot_sha256=preimage_sha256,
+                restored_from_sha256=snapshot_sha256,
+                snapshot_failed=preimage_failed,
+                status="partial_commit",
+                error_code=exc.error_code,
+            )
+            raise
+        self._record_restore(
+            path=path,
+            before_sha256=None if current_snapshot is None else current_snapshot.raw_sha256,
+            after_sha256=committed.raw_sha256,
+            snapshot_sha256=preimage_sha256,
+            restored_from_sha256=snapshot_sha256,
+            snapshot_failed=preimage_failed,
+            status="ok",
+        )
+        return WriteResult(path, committed.raw_sha256, current_snapshot is None)
+
+    def _record_restore(
+        self,
+        *,
+        path: str,
+        before_sha256: str | None,
+        after_sha256: str,
+        snapshot_sha256: str | None,
+        restored_from_sha256: str,
+        snapshot_failed: bool,
+        status: Literal["ok", "partial_commit"],
+        error_code: str | None = None,
+    ) -> None:
+        if self.history_store is None:
+            return
+        self._append_history_event(
+            HistoryEvent(
+                ts=datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+                source="restore",
+                op="restore",
+                path=path,
+                principal="trusted_local",
+                before_sha256=before_sha256,
+                after_sha256=after_sha256,
+                status=status,
+                snapshot_sha256=snapshot_sha256,
+                restored_from_sha256=restored_from_sha256,
+                reason="pre-image snapshot persistence failed" if snapshot_failed else None,
+                error_code=error_code or ("snapshot_failed" if snapshot_failed else None),
+            )
+        )

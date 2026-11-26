@@ -8,11 +8,12 @@ from fastmcp import FastMCP
 from matlock_auth import AuthService, OIDCVerifier, PrincipalResolver
 from matlock_db import SQLiteIndexRepository, open_repository
 from matlock_fs import VaultFS
-from matlock_ingest import IngestPipeline, VaultWatcher
+from matlock_history import HistoryStore
+from matlock_ingest import IngestError, IngestPipeline, VaultWatcher
 from matlock_mcp import create_server
 from matlock_scan import ScanEngine
 from matlock_text import Embedder, create_embedder
-from matlock_vault import ScanDisclosurePolicy, VaultService
+from matlock_vault import RestoreIndexError, ScanDisclosurePolicy, VaultService
 
 from .config import AppConfig, ConfigurationError
 from .hooks import HookBundle, load_user_hooks
@@ -23,6 +24,7 @@ class ServiceBundle:
     config: AppConfig
     repository: SQLiteIndexRepository
     filesystem: VaultFS
+    history_store: HistoryStore
     vault: VaultService
     ingest: IngestPipeline
     watcher: VaultWatcher
@@ -63,6 +65,9 @@ def build_services(
     stack = ExitStack()
     resources_transferred = False
     try:
+        history_store = stack.enter_context(
+            HistoryStore(config.state.directory / "history")
+        )
         filesystem = stack.enter_context(VaultFS(config.vault.root))
         repository = open_repository(config.database_config(config.vault.vault_id))
         stack.callback(repository.close)
@@ -92,6 +97,7 @@ def build_services(
             embedder=embedder,
             metadata_hook=hooks.metadata,
             metadata_hook_fingerprint=hooks.metadata_fingerprint,
+            history_store=history_store,
         )
         if initialize_scan:
             scanner = ScanEngine(
@@ -109,6 +115,12 @@ def build_services(
             )
         else:
             scanner = ScanEngine(repository)
+        def restore_index(path: str) -> None:
+            try:
+                ingest.process_path(path)
+            except IngestError as exc:
+                raise RestoreIndexError(exc.failure.error_code) from exc
+
         disclosure_policy = (
             ScanDisclosurePolicy(scanner.fingerprint) if config.scan.disclosure_enabled else None
         )
@@ -128,6 +140,9 @@ def build_services(
             ),
             metadata_merge_hook=hooks.metadata_merge,
             read_sanitize_hook=hooks.read_sanitize,
+            history_store=history_store,
+            snapshot_failure_policy=config.history.snapshot_failure_policy,
+            restore_indexer=restore_index,
         )
         mcp_server: FastMCP | None = None
         if include_mcp:
@@ -138,6 +153,7 @@ def build_services(
             config=config,
             repository=repository,
             filesystem=filesystem,
+            history_store=history_store,
             vault=vault,
             ingest=ingest,
             watcher=VaultWatcher(ingest),

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "matlock-history"
+version = "3.0.0"
+description = "Private snapshot and append-only history storage for Matlock 3"
+requires-python = ">=3.11"
+dependencies = ["matlock-models==3.0.0"]
+
+[tool.uv.sources]
+matlock-models = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/matlock_history"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/matlock_history/py.typed" = "matlock_history/py.typed"

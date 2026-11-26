@@ -275,6 +275,29 @@ class RepositoryTests(unittest.TestCase):
             self.repository.remove_missing_documents(set(), inventory_complete=True), 1
         )
 
+    def test_removal_companions_return_hashes_from_the_delete_transaction(self) -> None:
+        single = doc("single.md", "one")
+        missing = doc("missing.md", "two")
+        self.repository.replace_document(single, [])
+        self.repository.replace_document(missing, [])
+
+        self.assertEqual(
+            self.repository.remove_document_with_hash("single.md"),
+            ("single.md", single.raw_sha256),
+        )
+        self.assertFalse(self.repository.remove_document("single.md"))
+        self.assertEqual(
+            self.repository.remove_missing_documents_with_hashes(
+                set(),
+                inventory_complete=True,
+            ),
+            (("missing.md", missing.raw_sha256),),
+        )
+        self.assertEqual(
+            self.repository.remove_missing_documents(set(), inventory_complete=True),
+            0,
+        )
+
     def test_busy_retries_exhaust_and_recover_after_writer_releases(self) -> None:
         blocker = sqlite3.connect(self.path, isolation_level=None)
         blocker.execute("BEGIN IMMEDIATE")

@@ -147,10 +147,10 @@ class VaultWatcher:
                         )
                     )
                 return
-            removed = False
+            removed_record: tuple[str, str] | None = None
             for attempt in range(self.pipeline.config.file_attempts):
                 try:
-                    removed = self.pipeline.repository.remove_document(path)
+                    removed_record = self.pipeline.repository.remove_document_with_hash(path)
                     break
                 except (BusyError, ConcurrentModification, RepositoryError):
                     if attempt + 1 == self.pipeline.config.file_attempts:
@@ -161,10 +161,12 @@ class VaultWatcher:
                     )
                     if delay:
                         time.sleep(delay)
+            if removed_record is not None:
+                self.pipeline.record_observed_delete(*removed_record)
             outcome = PathOutcome.REMOVED
             _report_progress(on_progress, path, outcome)
             if on_report is not None:
-                on_report(IngestReport(discovered=1, removed=int(removed)))
+                on_report(IngestReport(discovered=1, removed=int(removed_record is not None)))
         except RepositoryError as exc:
             failure = IngestFailure(path, "delete", type(exc).__name__.lower())
             _report_progress(on_progress, path, failure)

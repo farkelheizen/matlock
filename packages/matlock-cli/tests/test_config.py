@@ -60,6 +60,34 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(config.ingest.file_attempts, 4)
         self.assertEqual(config.database.path, (self.base / ".matlock/index.sqlite3").resolve())
 
+    def test_state_and_history_defaults_and_validation(self) -> None:
+        self.write_config('[vault]\nroot = "vault"\n[auth]\ntrusted_local = true\n')
+        config = load_config(self.config_path, env={})
+        self.assertEqual(config.state.directory, (self.base / ".matlock").resolve())
+        self.assertEqual(config.history.snapshot_failure_policy, "best_effort")
+        self.assertEqual(config.history.min_snapshot_age_days, 14)
+        self.assertEqual(config.history.min_versions_per_path, 5)
+        self.assertEqual(config.database.path, (self.base / ".matlock/index.sqlite3").resolve())
+
+        self.write_config(
+            '[vault]\nroot = "vault"\n[auth]\ntrusted_local = true\n'
+            '[state]\ndir = "private-state"\n'
+            '[history]\nsnapshot_failure_policy = "fail_closed"\n'
+            "min_snapshot_age_days = 21\nmin_versions_per_path = 8\n"
+        )
+        configured = load_config(self.config_path, env={})
+        self.assertEqual(configured.state.directory, (self.base / "private-state").resolve())
+        self.assertEqual(configured.history.snapshot_failure_policy, "fail_closed")
+        self.assertEqual(configured.history.min_snapshot_age_days, 21)
+        self.assertEqual(configured.history.min_versions_per_path, 8)
+
+        self.write_config(
+            '[vault]\nroot = "vault"\n[auth]\ntrusted_local = true\n'
+            '[history]\nsnapshot_failure_policy = "ignore"\n'
+        )
+        with self.assertRaisesRegex(ConfigurationError, "snapshot_failure_policy"):
+            load_config(self.config_path, env={})
+
     def test_environment_overrides_toml_and_records_confirmation(self) -> None:
         other_vault = self.base / "environment-vault"
         other_vault.mkdir()

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from matlock_auth import (
 )
 from matlock_db import DatabaseConfig, initialize_repository
 from matlock_fs import VaultFS
+from matlock_history import HistoryIntegrityError, HistoryStore
 from matlock_models import (
     Action,
     Chunk,
@@ -44,7 +46,9 @@ from matlock_vault import (
     PartialCommitError,
     ReadSanitizeHook,
     ResourceExhausted,
+    RestoreIndexError,
     ScanDisclosurePolicy,
+    VaultError,
     VaultService,
     VersionConflict,
 )
@@ -110,6 +114,9 @@ class VaultTests(unittest.TestCase):
         read_sanitize_hook: ReadSanitizeHook | None = None,
         attribute_filter_allowlist: dict[str, tuple[str, ...]] | None = None,
         metadata_merge_hook: MetadataMergeHook | None = None,
+        history_store: HistoryStore | None = None,
+        snapshot_failure_policy: str = "best_effort",
+        restore_indexer: Callable[[str], None] | None = None,
     ) -> VaultService:
         return VaultService(
             self.repository,
@@ -124,6 +131,9 @@ class VaultTests(unittest.TestCase):
             read_sanitize_hook=read_sanitize_hook,
             attribute_filter_allowlist=attribute_filter_allowlist,
             metadata_merge_hook=metadata_merge_hook,
+            history_store=history_store,
+            snapshot_failure_policy=snapshot_failure_policy,
+            restore_indexer=restore_indexer,
         )
 
     def add_document(
@@ -631,6 +641,145 @@ class VaultTests(unittest.TestCase):
                 body="overwrite",
                 expected_version=document.raw_sha256,
             )
+
+    def test_mutation_history_captures_exact_preimages_for_update_and_delete(self) -> None:
+        with HistoryStore(Path(self.temp.name) / ".matlock" / "history") as history:
+            service = self.make_service(history_store=history)
+            original, _, original_bytes = self.add_document("notes/history.md", "old", {})
+            updated = service.put_document(
+                original.path,
+                body="new",
+                expected_version=original.raw_sha256,
+            )
+            deleting, _, deleting_bytes = self.add_document("notes/delete-history.md", "old", {})
+            service.delete_document(deleting.path, deleting.raw_sha256)
+            created = service.put_document("notes/create-history.md", body="created")
+
+            events = list(history.iter_history())
+            self.assertEqual([event.op for event in events], ["update", "delete", "create"])
+            self.assertEqual(events[0].before_sha256, original.raw_sha256)
+            self.assertEqual(events[0].after_sha256, updated.version)
+            first_snapshot = events[0].snapshot_sha256
+            assert first_snapshot is not None
+            self.assertEqual(history.read_snapshot(first_snapshot), original_bytes)
+            self.assertEqual(events[1].before_sha256, deleting.raw_sha256)
+            self.assertIsNone(events[1].after_sha256)
+            second_snapshot = events[1].snapshot_sha256
+            assert second_snapshot is not None
+            self.assertEqual(history.read_snapshot(second_snapshot), deleting_bytes)
+            self.assertIsNone(events[2].before_sha256)
+            self.assertEqual(events[2].after_sha256, created.version)
+            self.assertIsNone(events[2].snapshot_sha256)
+
+    def test_snapshot_failure_policy_is_best_effort_or_fails_before_mutation(self) -> None:
+        with HistoryStore(Path(self.temp.name) / ".matlock" / "history") as history:
+            document, _, original_bytes = self.add_document("notes/policy.md", "old", {})
+            best_effort = self.make_service(
+                history_store=history,
+                snapshot_failure_policy="best_effort",
+            )
+            with patch.object(
+                history,
+                "put_snapshot",
+                side_effect=HistoryIntegrityError("snapshot unavailable"),
+            ):
+                updated = best_effort.put_document(
+                    document.path,
+                    body="best effort",
+                    expected_version=document.raw_sha256,
+                )
+            event = list(history.iter_history())[-1]
+            self.assertEqual(updated.version, digest((self.root / document.path).read_bytes()))
+            self.assertEqual(event.status, "ok")
+            self.assertIsNone(event.snapshot_sha256)
+            self.assertEqual(event.error_code, "snapshot_failed")
+            self.assertEqual(event.reason, "pre-image snapshot persistence failed")
+
+            fail_closed = self.make_service(
+                history_store=history,
+                snapshot_failure_policy="fail_closed",
+            )
+            closed_document, _, _ = self.add_document("notes/closed.md", "old", {})
+            before_failure = (self.root / closed_document.path).read_bytes()
+            with patch.object(
+                history,
+                "put_snapshot",
+                side_effect=HistoryIntegrityError("snapshot unavailable"),
+            ):
+                with self.assertRaisesRegex(VaultError, "mutation was not applied"):
+                    fail_closed.put_document(
+                        closed_document.path,
+                        body="must not commit",
+                        expected_version=closed_document.raw_sha256,
+                    )
+            self.assertEqual((self.root / closed_document.path).read_bytes(), before_failure)
+            self.assertEqual(len(list(history.iter_history())), 1)
+
+    def test_partial_delete_commit_is_audited_with_its_preimage(self) -> None:
+        with HistoryStore(Path(self.temp.name) / ".matlock" / "history") as history:
+            service = self.make_service(history_store=history)
+            document, _, original_bytes = self.add_document("notes/partial.md", "old", {})
+            with patch.object(
+                self.repository,
+                "remove_document",
+                side_effect=RuntimeError("index unavailable"),
+            ):
+                with self.assertRaises(PartialCommitError):
+                    service.delete_document(document.path, document.raw_sha256)
+
+            events = list(history.iter_history())
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].status, "partial_commit")
+            snapshot_sha256 = events[0].snapshot_sha256
+            assert snapshot_sha256 is not None
+            self.assertEqual(history.read_snapshot(snapshot_sha256), original_bytes)
+
+    def test_restore_writes_exact_snapshot_and_audits_index_catchup(self) -> None:
+        with HistoryStore(Path(self.temp.name) / ".matlock" / "history") as history:
+            archived = b"---\ntitle: archived\n---\r\nexact bytes\r\n"
+            archived_sha256 = history.put_snapshot(archived)
+            calls: list[str] = []
+            service = self.make_service(
+                history_store=history,
+                restore_indexer=calls.append,
+            )
+            current, _, current_bytes = self.add_document("notes/restore.md", "current", {})
+
+            restored = service.restore_document(current.path, archived_sha256)
+
+            self.assertEqual(restored.version, archived_sha256)
+            self.assertFalse(restored.created)
+            self.assertEqual((self.root / current.path).read_bytes(), archived)
+            self.assertEqual(calls, [current.path])
+            event = list(history.iter_history())[-1]
+            self.assertEqual(event.source, "restore")
+            self.assertEqual(event.restored_from_sha256, archived_sha256)
+            self.assertEqual(event.before_sha256, current.raw_sha256)
+            preimage_sha256 = event.snapshot_sha256
+            assert preimage_sha256 is not None
+            self.assertEqual(history.read_snapshot(preimage_sha256), current_bytes)
+
+    def test_restore_reports_index_failure_after_committing_bytes(self) -> None:
+        with HistoryStore(Path(self.temp.name) / ".matlock" / "history") as history:
+            archived = b"# restored\r\n"
+            archived_sha256 = history.put_snapshot(archived)
+            current, _, _ = self.add_document("notes/partial-restore.md", "current", {})
+
+            def fail_index(_path: str) -> None:
+                raise RestoreIndexError("index_failed")
+
+            service = self.make_service(
+                history_store=history,
+                restore_indexer=fail_index,
+            )
+
+            with self.assertRaises(RestoreIndexError):
+                service.restore_document(current.path, archived_sha256)
+
+            self.assertEqual((self.root / current.path).read_bytes(), archived)
+            event = list(history.iter_history())[-1]
+            self.assertEqual(event.status, "partial_commit")
+            self.assertEqual(event.error_code, "index_failed")
 
     def test_metadata_merge_hook_receives_current_scope_and_complete_patch(self) -> None:
         document, _, _ = self.add_document(

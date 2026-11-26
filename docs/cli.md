@@ -22,11 +22,23 @@ overrides. Values use TOML syntax, including quotes for strings. See
 | `ingest --watch` | Watch and reconcile continuously; Ctrl-C stops the watcher. |
 | `search [QUERY]` | Search locally; defaults to `--mode fts`. |
 | `scan [--limit N] [--dry-run]` | Evaluate indexed content; dry-run does not persist scan results. |
+| `history [--path PATH] [--from DATE] [--to DATE] [--source SOURCE] [--op OP]` | List local mutation and ingest events as JSON. |
+| `diff BEFORE_SHA256 AFTER_SHA256` | Show a text diff between two stored snapshots. |
+| `restore PATH SNAPSHOT_SHA256 --confirm` | Restore exact snapshot bytes and re-index the file. Confirmation is required. |
+| `compact-prune [--dry-run]` | Compact closed daily logs and prune snapshots outside configured retention floors; dry-run reports without changing history. |
 | `mcp` | Start the configured authenticated MCP server on its loopback origin. |
 
-`search`, `ingest`, and `scan` require explicit `auth.trusted_local = true`;
-`mcp` instead requires remote auth configuration and rejects trusted-local mode.
-Initialization is special: it can run before normal authentication configuration.
+`search`, `ingest`, `scan`, `history`, `diff`, `restore`, and `compact-prune`
+require explicit `auth.trusted_local = true`; `mcp` instead requires remote
+auth configuration and rejects trusted-local mode. Initialization is special:
+it can run before normal authentication configuration.
+
+History output includes snapshot SHA-256 values for versions that were actually
+stored. Use those hashes with `diff` and `restore`; a content hash alone does
+not guarantee that its snapshot is still retained. Restore writes exact raw
+bytes and catches the index up before reporting success. If indexing fails
+after publication, the CLI reports a partial commit. History is local-only and
+is not exposed as an MCP tool. See the [snapshot recovery demo](demos/snapshot-recovery.md).
 
 Search options: `--mode metadata|fts|vector|semantic|hybrid`,
 repeatable `--metadata-filter KEY=TOML_VALUE` and

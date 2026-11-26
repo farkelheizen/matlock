@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from matlock_db import BusyError, DatabaseConfig, initialize_repository
 from matlock_fs import VaultFS
+from matlock_history import HistoryStore
 from matlock_ingest import (
     IngestConfig,
     IngestPipeline,
@@ -38,6 +39,7 @@ class VaultWatcherTests(unittest.TestCase):
         self.repository = initialize_repository(
             DatabaseConfig(root / "index.sqlite3", "watcher-test")
         )
+        self.history_store = HistoryStore(root / ".matlock" / "history")
         self.pipeline = IngestPipeline(
             self.repository,
             self.filesystem,
@@ -48,9 +50,11 @@ class VaultWatcherTests(unittest.TestCase):
                 backoff_base=0,
                 backoff_cap=0,
             ),
+            history_store=self.history_store,
         )
 
     def tearDown(self) -> None:
+        self.history_store.close()
         self.repository.close()
         self.filesystem.close()
         self.temp.cleanup()
@@ -126,7 +130,7 @@ class VaultWatcherTests(unittest.TestCase):
                 patch.object(
                     self.pipeline, "process_path", side_effect=process_path
                 ) as process,
-                patch.object(self.repository, "remove_document") as remove,
+                patch.object(self.repository, "remove_document_with_hash") as remove,
             ):
                 VaultWatcher(
                     self.pipeline,
@@ -173,7 +177,9 @@ class VaultWatcherTests(unittest.TestCase):
                     self.pipeline, "process_path", side_effect=process_path
                 ) as process,
                 patch.object(
-                    self.repository, "remove_document", return_value=True
+                    self.repository,
+                    "remove_document_with_hash",
+                    return_value=("notes/before.md", "a" * 64),
                 ) as remove,
             ):
                 VaultWatcher(
@@ -184,6 +190,10 @@ class VaultWatcherTests(unittest.TestCase):
             stop_guard.cancel()
 
         remove.assert_called_once_with("notes/before.md")
+        events = list(self.history_store.iter_history())
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].op, "observed_delete")
+        self.assertEqual(events[0].before_sha256, "a" * 64)
         process.assert_called_once_with("notes/after.md")
         stop_mock.assert_called_once_with()
         join_mock.assert_called_once_with()
@@ -206,8 +216,8 @@ class VaultWatcherTests(unittest.TestCase):
             patch.object(self.pipeline, "run_once", return_value=IngestReport()),
             patch.object(
                 self.repository,
-                "remove_document",
-                side_effect=[BusyError("busy"), True],
+                "remove_document_with_hash",
+                side_effect=[BusyError("busy"), ("notes/retry.md", "b" * 64)],
             ) as remove,
         ):
             VaultWatcher(

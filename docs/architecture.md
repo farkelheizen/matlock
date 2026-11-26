@@ -12,7 +12,7 @@ new or changed content can remain unavailable until indexing, and any required
 scanning, catch up.
 
 The diagram shows direct Matlock dependencies. Names after arrows are
-abbreviated: `db`, `fs`, `text`, and `auth` mean the corresponding
+abbreviated: `db`, `fs`, `text`, `auth`, and `history` mean the corresponding
 `matlock-` packages.
 
 ```text
@@ -22,7 +22,8 @@ Tier 4  Entry point  +----------------------------------------+
 
 Tier 3  Workers      +--------------------+  +-----------------+
         and adapter  | matlock-ingest     |  | matlock-scan    |
-                     | -> db, fs, text    |  | -> db           |
+                     | -> db, fs, text,   |  | -> db           |
+                     |    history         |  |                 |
                      +--------------------+  +-----------------+
 
                      +--------------------+
@@ -34,16 +35,16 @@ Tier 3  Workers      +--------------------+  +-----------------+
 Tier 2  Service      +--------------------+
                      | matlock-vault      |
                      | -> auth, db, fs,   |
-                     |    text            |
+                     |    text, history   |
                      +--------------------+
 
 Tier 1  Infrastructure
                      +------------+ +------------+ +--------------+
                      | matlock-db | | matlock-fs | | matlock-text |
                      +------------+ +------------+ +--------------+
-                     +--------------+
-                     | matlock-auth |
-                     +--------------+
+                     +--------------+ +-------------------+
+                     | matlock-auth | | matlock-history   |
+                     +--------------+ +-------------------+
 
 Tier 0  Shared types +----------------+
                      | matlock-models |
@@ -53,6 +54,12 @@ Tier 0  Shared types +----------------+
 Every package in tiers 1 through 4 also depends on `matlock-models`. Ingest and
 scan do not depend on each other. MCP delegates search and document operations
 to vault; it does not access DB or the filesystem directly.
+
+`matlock-history` stores private, content-addressed raw snapshots and append-only
+mutation/ingest events outside the vault. Vault mutations capture pre-images;
+ingest records observed changes. Restore is coordinated by the CLI so the
+restored bytes can be re-indexed without a vault-to-ingest dependency. History
+is a local operator facility, not an MCP tool.
 
 The [package index](packages/README.md) lists each distribution's
 responsibilities.

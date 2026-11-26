@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "matlock-db==3.0.0",
     "matlock-fs==3.0.0",
+    "matlock-history==3.0.0",
     "matlock-models==3.0.0",
     "matlock-text==3.0.0",
     "watchdog>=6,<7",
@@ -18,6 +19,7 @@ dependencies = [
 [tool.uv.sources]
 matlock-db = { workspace = true }
 matlock-fs = { workspace = true }
+matlock-history = { workspace = true }
 matlock-models = { workspace = true }
 matlock-text = { workspace = true }
 

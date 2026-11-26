@@ -104,9 +104,15 @@ class IndexRepository(Protocol):
 
     def remove_document(self, path: str) -> bool: ...
 
+    def remove_document_with_hash(self, path: str) -> tuple[str, str] | None: ...
+
     def remove_missing_documents(
         self, present_paths: set[str], *, inventory_complete: bool
     ) -> int: ...
+
+    def remove_missing_documents_with_hashes(
+        self, present_paths: set[str], *, inventory_complete: bool
+    ) -> tuple[tuple[str, str], ...]: ...
 
     def get_attributes(self, domain: str, sha256: str) -> JSONObject: ...
 
@@ -410,12 +416,18 @@ class SQLiteIndexRepository:
         self._write(replace)
 
     def remove_document(self, path: str) -> bool:
+        return self.remove_document_with_hash(path) is not None
+
+    def remove_document_with_hash(self, path: str) -> tuple[str, str] | None:
         self._ensure_operational()
         from matlock_models import canonical_relative_path
 
         canonical_relative_path(path)
 
-        def remove(connection: sqlite3.Connection) -> bool:
+        def remove(connection: sqlite3.Connection) -> tuple[str, str] | None:
+            document = connection.execute(
+                "SELECT sha256 FROM source_documents WHERE path=?", (path,)
+            ).fetchone()
             rows = connection.execute(
                 "SELECT id FROM chunks WHERE source_path=?", (path,)
             ).fetchall()
@@ -439,13 +451,25 @@ class SQLiteIndexRepository:
                 """,
                 (_now(), path),
             )
-            return int(deleted or 0) > 0
+            if document is None or int(deleted or 0) == 0:
+                return None
+            return path, str(document[0])
 
         return self._write(remove)
 
     def remove_missing_documents(
         self, present_paths: set[str], *, inventory_complete: bool
     ) -> int:
+        return len(
+            self.remove_missing_documents_with_hashes(
+                present_paths,
+                inventory_complete=inventory_complete,
+            )
+        )
+
+    def remove_missing_documents_with_hashes(
+        self, present_paths: set[str], *, inventory_complete: bool
+    ) -> tuple[tuple[str, str], ...]:
         self._ensure_operational()
         if inventory_complete is not True:
             raise ValueError("refusing to prune from an incomplete filesystem inventory")
@@ -454,10 +478,15 @@ class SQLiteIndexRepository:
         for path in present_paths:
             canonical_relative_path(path)
 
-        def remove_missing(connection: sqlite3.Connection) -> int:
-            rows = connection.execute("SELECT path FROM source_documents").fetchall()
-            missing = sorted(str(row[0]) for row in rows if row[0] not in present_paths)
-            for path in missing:
+        def remove_missing(connection: sqlite3.Connection) -> tuple[tuple[str, str], ...]:
+            rows = connection.execute(
+                "SELECT path,sha256 FROM source_documents"
+            ).fetchall()
+            missing = sorted(
+                ((str(row[0]), str(row[1])) for row in rows if row[0] not in present_paths),
+                key=lambda item: item[0],
+            )
+            for path, _ in missing:
                 chunk_rows = connection.execute(
                     "SELECT id FROM chunks WHERE source_path=?", (path,)
                 ).fetchall()
@@ -472,7 +501,7 @@ class SQLiteIndexRepository:
                             f"DELETE FROM vec_chunks WHERE rowid IN ({marks})", rowids
                         )
                 connection.execute("DELETE FROM source_documents WHERE path=?", (path,))
-            return len(missing)
+            return tuple(missing)
 
         return self._write(remove_missing)
 

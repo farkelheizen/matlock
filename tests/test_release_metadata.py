@@ -10,6 +10,7 @@ PACKAGES = {
     "matlock-cli",
     "matlock-db",
     "matlock-fs",
+    "matlock-history",
     "matlock-ingest",
     "matlock-mcp",
     "matlock-models",
