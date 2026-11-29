@@ -16,6 +16,7 @@ from matlock_db import (
     open_repository,
 )
 from matlock_fs import IncompleteDiscovery, MarkdownInventory, VaultFS
+from matlock_history import HistoryStore
 from matlock_ingest import (
     DocumentContext,
     IngestConfig,
@@ -55,13 +56,16 @@ class IngestTests(unittest.TestCase):
         self.repository = initialize_repository(
             DatabaseConfig(Path(self.temp.name) / "index.sqlite3", "ingest-test")
         )
+        self.history_store = HistoryStore(Path(self.temp.name) / ".matlock" / "history")
         self.pipeline = IngestPipeline(
             self.repository,
             self.filesystem,
             config=IngestConfig(backoff_base=0, backoff_cap=0),
+            history_store=self.history_store,
         )
 
     def tearDown(self) -> None:
+        self.history_store.close()
         self.repository.close()
         self.filesystem.close()
         self.temp.cleanup()
@@ -120,6 +124,15 @@ class IngestTests(unittest.TestCase):
             self.assertIsNotNone(document)
             assert document is not None
             self.assertEqual(document.raw_sha256, digest(b"bravo"))
+        events = list(self.history_store.iter_history())
+        self.assertEqual(
+            [event.after_sha256 for event in events],
+            [digest(b"alpha"), digest(b"bravo")],
+        )
+        self.assertEqual(
+            [self.history_store.read_snapshot(event.snapshot_sha256) for event in events],
+            [b"alpha", b"bravo"],
+        )
 
     def test_failed_replacement_keeps_last_good_index(self) -> None:
         target = self.write("notes/stable.md", b"valid body")
@@ -190,6 +203,9 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(report.failures[0].stage, "discovery")
         with self.repository.read_snapshot() as snapshot:
             self.assertIsNotNone(snapshot.get_document("notes/retained.md"))
+        self.assertFalse(
+            any(event.op == "observed_delete" for event in self.history_store.iter_history())
+        )
 
     def test_complete_inventory_prunes_absent_paths_before_upserts(self) -> None:
         self.repository.replace_document(
@@ -206,6 +222,15 @@ class IngestTests(unittest.TestCase):
         with self.repository.read_snapshot() as snapshot:
             self.assertIsNone(snapshot.get_document("notes/gone.md"))
             self.assertIsNotNone(snapshot.get_document("notes/live.md"))
+        deleted = [
+            event
+            for event in self.history_store.iter_history()
+            if event.op == "observed_delete"
+        ]
+        self.assertEqual(len(deleted), 1)
+        self.assertEqual(deleted[0].path, "notes/gone.md")
+        self.assertEqual(deleted[0].before_sha256, digest(b"old"))
+        self.assertIsNone(deleted[0].snapshot_sha256)
 
     def test_legacy_upgrade_backfills_content_before_vault_binding(self) -> None:
         legacy_path = Path(self.temp.name) / "legacy.sqlite3"

@@ -5,6 +5,8 @@ import json
 import logging
 import time
 from dataclasses import asdict
+from datetime import UTC, datetime
+from typing import Literal
 
 from matlock_db import (
     BusyError,
@@ -12,6 +14,7 @@ from matlock_db import (
     RepositoryError,
 )
 from matlock_fs import ConcurrentModification, FileUnavailable, UnsafePath, VaultFS
+from matlock_history import HistoryError, HistoryEvent, HistoryStore
 from matlock_models import (
     IndexedDocument,
     IngestFailure,
@@ -58,6 +61,7 @@ class IngestPipeline:
         embedder: Embedder | None = None,
         metadata_hook: MetadataHook | None = None,
         metadata_hook_fingerprint: str | None = None,
+        history_store: HistoryStore | None = None,
     ) -> None:
         self.repository = repository
         self.filesystem = filesystem
@@ -73,6 +77,7 @@ class IngestPipeline:
             else (KeywordTokenizer() if tokenizer is None else tokenizer)
         )
         self.metadata_hook = metadata_hook
+        self.history_store = history_store
         if (metadata_hook is None) != (metadata_hook_fingerprint is None):
             raise ValueError("metadata hooks require a stable fingerprint")
         if metadata_hook_fingerprint is not None and not metadata_hook_fingerprint.strip():
@@ -151,6 +156,7 @@ class IngestPipeline:
             and indexed.processing_fingerprint == self._fingerprint
         ):
             return PathOutcome.SKIPPED
+        self._record_observation(path, snapshot.raw_bytes, snapshot.raw_sha256, indexed)
 
         try:
             parsed = parse_markdown(path, snapshot.raw_bytes, self.text_config)
@@ -208,6 +214,62 @@ class IngestPipeline:
             self._raise_stage(path, "index_write", exc)
         return PathOutcome.PROCESSED
 
+    def _record_observation(
+        self,
+        path: str,
+        raw_bytes: bytes,
+        raw_sha256: str,
+        indexed: IndexedDocument | None,
+    ) -> None:
+        if self.history_store is None:
+            return
+        snapshot_sha256: str | None = None
+        status: Literal["ok", "error"] = "ok"
+        reason = None
+        error_code = None
+        try:
+            snapshot_sha256 = self.history_store.put_snapshot(raw_bytes)
+        except (HistoryError, OSError):
+            status = "error"
+            reason = "snapshot persistence failed"
+            error_code = "snapshot_failed"
+            _LOG.warning("history snapshot persistence failed for %s", path)
+        event = HistoryEvent(
+            ts=datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+            source="ingest",
+            op="observed_write",
+            path=path,
+            principal="ingest",
+            before_sha256=None if indexed is None else indexed.raw_sha256,
+            after_sha256=raw_sha256,
+            status=status,
+            snapshot_sha256=snapshot_sha256,
+            reason=reason,
+            error_code=error_code,
+        )
+        try:
+            self.history_store.record_event(event)
+        except (HistoryError, OSError):
+            _LOG.warning("history event append failed for %s", path)
+
+    def record_observed_delete(self, path: str, before_sha256: str) -> None:
+        if self.history_store is None:
+            return
+        event = HistoryEvent(
+            ts=datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z"),
+            source="ingest",
+            op="observed_delete",
+            path=path,
+            principal="ingest",
+            before_sha256=before_sha256,
+            after_sha256=None,
+            status="ok",
+        )
+        try:
+            self.history_store.record_event(event)
+        except (HistoryError, OSError):
+            _LOG.warning("history deletion event append failed for %s", path)
+
     def process_path(self, relative_path: str) -> PathOutcome:
         path = canonical_relative_path(relative_path)
         for attempt in range(self.config.file_attempts):
@@ -234,15 +296,18 @@ class IngestPipeline:
             )
             for failure in inventory.failures
         ]
-        removed = 0
+        removed_records: tuple[tuple[str, str], ...] = ()
         if inventory.complete:
             try:
-                removed = self.repository.remove_missing_documents(
+                removed_records = self.repository.remove_missing_documents_with_hashes(
                     set(inventory.paths),
                     inventory_complete=True,
                 )
             except RepositoryError as exc:
                 failures.append(IngestFailure(None, "prune", self._error_code(exc)))
+        for path, before_sha256 in removed_records:
+            self.record_observed_delete(path, before_sha256)
+        removed = len(removed_records)
 
         processed = 0
         skipped = 0

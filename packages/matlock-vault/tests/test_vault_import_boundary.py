@@ -8,6 +8,7 @@ _ALLOWED_PACKAGES = {
     "matlock_auth",
     "matlock_db",
     "matlock_fs",
+    "matlock_history",
     "matlock_models",
     "matlock_text",
 }

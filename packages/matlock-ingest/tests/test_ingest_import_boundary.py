@@ -9,6 +9,7 @@ PACKAGE_ROOT = Path(__file__).parents[1] / "src" / "matlock_ingest"
 ALLOWED_TOP_LEVEL = set(sys.stdlib_module_names) | {
     "matlock_db",
     "matlock_fs",
+    "matlock_history",
     "matlock_models",
     "matlock_text",
     "watchdog",

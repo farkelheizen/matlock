@@ -10,6 +10,7 @@ stable API. Public imports below come from each package's `__init__.py`.
 | 0 | [matlock-models](matlock-models.md) | Shared types and validation. |
 | 1 | [matlock-db](matlock-db.md) | SQLite index repository. |
 | 1 | [matlock-fs](matlock-fs.md) | Confined vault filesystem. |
+| 1 | [matlock-history](matlock-history.md) | Private raw snapshots and mutation/observation history. |
 | 1 | [matlock-text](matlock-text.md) | Markdown, chunking, optional embedding. |
 | 1 | [matlock-auth](matlock-auth.md) | OIDC identity and policy. |
 | 2 | [matlock-vault](matlock-vault.md) | Authorized, freshness-aware search and CRUD. |
@@ -25,7 +26,7 @@ Release versions are lockstep and internal distribution requirements are
 exactly pinned to the same version. Python >=3.11 is required.
 
 After 3.0.0 is actually published, an end user will be able to install the CLI
-with `python -m pip install 'matlock-cli==3.0.0'`; this includes the nine
+with `python -m pip install 'matlock-cli==3.0.0'`; this includes the ten
 required Matlock distributions. Until publication, use the
 [checkout installation](../../README.md#get-started). Optional model-backed
 search uses the `matlock-cli[embedding]` extra.

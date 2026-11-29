@@ -8,10 +8,11 @@ workspace first as described in the [quickstart](../quickstart.md).
 | --- | --- | --- |
 | [Offline quickstart](../quickstart.md) | Local user: initialize, ingest, and find a note. | Installed dependencies; no runtime network or credentials. |
 | [Freshness and search](freshness-and-search.md) | Local user: observe stale content hidden and restored after re-ingest. | Completed quickstart. |
+| [Snapshot recovery](snapshot-recovery.md) | Local operator: list stored versions, diff, restore exact bytes, and verify index catch-up. | Installed dependencies; uses a copied fictional vault with no credentials. |
 | [Search modes](search-modes.md) | Local user: compare FTS and metadata filters. | Completed quickstart; optional vector modes are separate. |
 | [Local MCP simulation](local-mcp-simulation.md) | Developer: inspect an in-process tool call and result. | Installed dependencies; simulated principal, no service. |
 | [Semantic search](semantic-search.md) | Developer: try optional model-backed search. | Embedding extra and model/tokenizer download or pre-existing caches. |
 | [Gemini acceptance](gemini-cloudflare-oidc-acceptance.md) | Operator: validate a real remote deployment. | Gemini GUI, Cloudflare Tunnel, Google OAuth credentials and configured access. |
 
-CI replays the offline and simulated workflows. It does not exercise the real
-external integration or download a model.
+CI replays the offline quickstart, snapshot-recovery, and simulated workflows.
+It does not exercise the real external integration or download a model.

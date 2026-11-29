@@ -11,6 +11,7 @@ import struct
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Protocol, TypeVar
 
@@ -49,6 +50,7 @@ from .schema import (
 )
 
 _FIELD_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_VECTOR_DOCUMENT_BATCH_SIZE = 500
 _T = TypeVar("_T")
 
 
@@ -104,9 +106,15 @@ class IndexRepository(Protocol):
 
     def remove_document(self, path: str) -> bool: ...
 
+    def remove_document_with_hash(self, path: str) -> tuple[str, str] | None: ...
+
     def remove_missing_documents(
         self, present_paths: set[str], *, inventory_complete: bool
     ) -> int: ...
+
+    def remove_missing_documents_with_hashes(
+        self, present_paths: set[str], *, inventory_complete: bool
+    ) -> tuple[tuple[str, str], ...]: ...
 
     def get_attributes(self, domain: str, sha256: str) -> JSONObject: ...
 
@@ -285,6 +293,7 @@ class SQLiteIndexRepository:
     def read_snapshot(self) -> Iterator[SQLiteReadSnapshot]:
         self._ensure_operational()
         connection = self._connect(readonly=True)
+        snapshot: SQLiteReadSnapshot | None = None
         try:
             connection.execute("BEGIN")
             metadata = validate_schema(
@@ -293,10 +302,13 @@ class SQLiteIndexRepository:
             )
             self._check_binding(metadata)
             self._check_embedding_space(metadata)
-            yield SQLiteReadSnapshot(connection, self.config)
+            snapshot = SQLiteReadSnapshot(connection, self.config)
+            yield snapshot
         except sqlite3.Error as exc:
             raise RepositoryError("Unable to read a consistent index snapshot") from exc
         finally:
+            if snapshot is not None:
+                snapshot._clear_vector_candidates()
             if connection.in_transaction:
                 connection.rollback()
             connection.close()
@@ -410,12 +422,18 @@ class SQLiteIndexRepository:
         self._write(replace)
 
     def remove_document(self, path: str) -> bool:
+        return self.remove_document_with_hash(path) is not None
+
+    def remove_document_with_hash(self, path: str) -> tuple[str, str] | None:
         self._ensure_operational()
         from matlock_models import canonical_relative_path
 
         canonical_relative_path(path)
 
-        def remove(connection: sqlite3.Connection) -> bool:
+        def remove(connection: sqlite3.Connection) -> tuple[str, str] | None:
+            document = connection.execute(
+                "SELECT sha256 FROM source_documents WHERE path=?", (path,)
+            ).fetchone()
             rows = connection.execute(
                 "SELECT id FROM chunks WHERE source_path=?", (path,)
             ).fetchall()
@@ -439,13 +457,25 @@ class SQLiteIndexRepository:
                 """,
                 (_now(), path),
             )
-            return int(deleted or 0) > 0
+            if document is None or int(deleted or 0) == 0:
+                return None
+            return path, str(document[0])
 
         return self._write(remove)
 
     def remove_missing_documents(
         self, present_paths: set[str], *, inventory_complete: bool
     ) -> int:
+        return len(
+            self.remove_missing_documents_with_hashes(
+                present_paths,
+                inventory_complete=inventory_complete,
+            )
+        )
+
+    def remove_missing_documents_with_hashes(
+        self, present_paths: set[str], *, inventory_complete: bool
+    ) -> tuple[tuple[str, str], ...]:
         self._ensure_operational()
         if inventory_complete is not True:
             raise ValueError("refusing to prune from an incomplete filesystem inventory")
@@ -454,10 +484,15 @@ class SQLiteIndexRepository:
         for path in present_paths:
             canonical_relative_path(path)
 
-        def remove_missing(connection: sqlite3.Connection) -> int:
-            rows = connection.execute("SELECT path FROM source_documents").fetchall()
-            missing = sorted(str(row[0]) for row in rows if row[0] not in present_paths)
-            for path in missing:
+        def remove_missing(connection: sqlite3.Connection) -> tuple[tuple[str, str], ...]:
+            rows = connection.execute(
+                "SELECT path,sha256 FROM source_documents"
+            ).fetchall()
+            missing = sorted(
+                ((str(row[0]), str(row[1])) for row in rows if row[0] not in present_paths),
+                key=lambda item: item[0],
+            )
+            for path, _ in missing:
                 chunk_rows = connection.execute(
                     "SELECT id FROM chunks WHERE source_path=?", (path,)
                 ).fetchall()
@@ -472,7 +507,7 @@ class SQLiteIndexRepository:
                             f"DELETE FROM vec_chunks WHERE rowid IN ({marks})", rowids
                         )
                 connection.execute("DELETE FROM source_documents WHERE path=?", (path,))
-            return len(missing)
+            return tuple(missing)
 
         return self._write(remove_missing)
 
@@ -988,6 +1023,10 @@ class SQLiteReadSnapshot:
     def __init__(self, connection: sqlite3.Connection, config: DatabaseConfig) -> None:
         self._connection = connection
         self._config = config
+        self._vector_cache: tuple[str, list[SearchCandidate]] | None = None
+
+    def _clear_vector_candidates(self) -> None:
+        self._vector_cache = None
 
     def get_document(self, path: str) -> IndexedDocument | None:
         from matlock_models import canonical_relative_path
@@ -1047,17 +1086,23 @@ class SQLiteReadSnapshot:
         offset = _cursor_offset(cursor, fingerprint)
         if cursor is None:
             offset = request.offset
+        if channel is not SearchChannel.VECTOR:
+            self._clear_vector_candidates()
         if channel is SearchChannel.METADATA:
             candidates = self._metadata_candidates(request)
         elif channel is SearchChannel.FTS:
             candidates = self._fts_candidates(request)
         elif channel is SearchChannel.VECTOR:
-            candidates = self._vector_candidates(request)
+            if self._vector_cache is None or self._vector_cache[0] != fingerprint:
+                self._vector_cache = (fingerprint, self._vector_candidates(request))
+            candidates = self._vector_cache[1]
         else:
             raise ValueError("unsupported search channel")
         page = candidates[offset : offset + page_size + 1]
         has_more = len(page) > page_size
         selected = page[:page_size]
+        if channel is SearchChannel.VECTOR:
+            selected = [deepcopy(candidate) for candidate in selected]
         next_cursor = (
             _encode_cursor(offset + page_size, fingerprint) if has_more else None
         )
@@ -1156,7 +1201,7 @@ class SQLiteReadSnapshot:
         vector = sqlite_vec.serialize_float32(request.query_vector)
         rows = self._connection.execute(
             """
-            SELECT d.*,c.chunk_id,c.source_path,c.ordinal,c.content,c.content_sha256,
+            SELECT c.chunk_id,c.source_path,c.ordinal,c.content,c.content_sha256,
                    vec_distance_cosine(v.embedding,?) AS distance
             FROM vec_chunks v
             JOIN chunks c ON c.id=v.rowid
@@ -1165,9 +1210,20 @@ class SQLiteReadSnapshot:
             """,
             (vector,),
         ).fetchall()
+        paths = sorted({str(row["source_path"]) for row in rows})
+        documents: dict[str, IndexedDocument] = {}
+        for start in range(0, len(paths), _VECTOR_DOCUMENT_BATCH_SIZE):
+            batch = paths[start : start + _VECTOR_DOCUMENT_BATCH_SIZE]
+            placeholders = ",".join("?" for _ in batch)
+            document_rows = self._connection.execute(
+                f"SELECT * FROM source_documents WHERE path IN ({placeholders})", batch
+            )
+            for document_row in document_rows:
+                document = _document_from_row(document_row)
+                documents[document.path] = document
         candidates: list[SearchCandidate] = []
         for rank, row in enumerate(rows, 1):
-            document = _document_from_row(row)
+            document = documents[str(row["source_path"])]
             if not _matches_filters(document.effective_metadata, request.metadata_filters):
                 continue
             candidates.append(

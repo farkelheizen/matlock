@@ -31,6 +31,14 @@ vault_id = "my-local-vault"
 [database]
 path = "index.sqlite3"
 
+[state]
+dir = ".matlock"
+
+[history]
+snapshot_failure_policy = "best_effort"
+min_snapshot_age_days = 14
+min_versions_per_path = 5
+
 [auth]
 trusted_local = true
 ```
@@ -41,11 +49,18 @@ startup. The default database path is `.matlock/index.sqlite3` relative to the
 config file. Never reassign an index to a different vault without explicitly
 verifying a clone; see [CLI](cli.md).
 
+History storage defaults to `<state.dir>/history` (therefore
+`.matlock/history` beside the config file). History capture is enabled; there
+is no enable/disable switch. The database path remains independently
+configurable and retains its existing default.
+
 ## Tables and defaults
 
 | Table | Keys and behavior |
 | --- | --- |
 | `[vault]` | `root` (required), `vault_id` (required for normal startup). |
+| `[state]` | `dir = ".matlock"`; base directory for private Matlock state, resolved relative to the config file. |
+| `[history]` | `snapshot_failure_policy = "best_effort"` or `"fail_closed"`; `min_snapshot_age_days = 14` (1–36500); `min_versions_per_path = 5` (1–100000). Retention floors apply when the operator explicitly runs `compact-prune`. |
 | `[database]` | `path`; `busy_timeout_ms = 5000` (1–60000); `busy_retry_attempts = 3` (1–3). |
 | `[text]` | `max_file_bytes = 1310720`, `max_frontmatter_bytes = 262144`, `max_metadata_bytes = 65536`, `max_body_bytes = 1048576`, `max_depth = 16`. |
 | `[ingest]` | `reconciliation_interval = 300`, `file_attempts = 3`, `backoff_base = 1`, `backoff_cap = 30`, `coalesce_window = 0.2`, `queue_poll_interval = 0.5`; durations are seconds. |
@@ -91,6 +106,7 @@ are validated at startup. Hooks are trusted code. Scan prompts must contain
 | `MATLOCK_MCP_BASE_URL`, `MATLOCK_MCP_STATE_DIR` | Public HTTPS origin and OAuth state directory. |
 | `MATLOCK_MCP_ALLOWED_REDIRECT_URIS`, `MATLOCK_MCP_ENABLED_TOOLS`, `MATLOCK_GOOGLE_ALLOWED_EMAILS` | Comma-separated lists. |
 | `MATLOCK_MCP_RATE_LIMIT_PER_MINUTE` | Positive per-minute limit. |
+| `MATLOCK_MCP_DIAGNOSTIC_REDIRECTS` | Set to `1` to log rejected redirect origins and paths for troubleshooting; `0` or unset disables it. See the deployment guide's privacy warning. |
 | `MATLOCK_GOOGLE_CLIENT_ID` | Google OAuth client ID. |
 | `MATLOCK_GOOGLE_CLIENT_SECRET`, `MATLOCK_MCP_SIGNING_KEY` | Required secrets for remote MCP; signing key must be at least 32 characters. |
 | `MATLOCK_FILE_ACL_POLICY_PATH` | Separate TOML ACL rules file. |

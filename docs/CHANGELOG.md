@@ -2,10 +2,22 @@
 
 ## Unreleased
 
+## 3.0.0 (pending release)
+
+- Report invalid MCP tool input as `invalid_argument` instead of `internal_error`.
+- Avoid repeatedly loading and validating document bodies for each vector-search chunk.
+- Avoid repeatedly recomputing vector candidates across pages within a read snapshot.
+- Add authenticated `get_distinct_metadata_strings` for complete, bare-array enumeration of distinct string elements in array-valued metadata.
+- Fix `get_chunk` to accept the 64-character IDs returned by indexed search.
+- Log sanitized OAuth client-registration failure categories without request data.
+- Add opt-in, query-redacted rejected redirect diagnostics for private troubleshooting.
+- Add `matlock --version` to report the installed CLI version without configuration.
 - Add user guides, package references, release and deployment runbooks, and tested fictional offline and simulated MCP demos.
-- Set all ten package versions and internal requirements to the coordinated 3.0.0 release train.
+- Set all eleven package versions and internal requirements to the coordinated 3.0.0 release train.
 - Add release artifact and lockstep checks, CI, and a manually gated trusted-publishing workflow.
 - Add the unified `matlock` CLI with strict TOML/environment/override configuration, guarded index initialization, managed service composition, and config/search/ingest/scan/MCP commands.
+- Add `matlock-history` with private content-addressed snapshots, append-only mutation and ingest history, safe restore, manual compaction, and retention-aware pruning.
+- Add local `history`, `diff`, `restore`, and `compact-prune` commands, plus a replay-tested offline snapshot-recovery demo.
 - Add `matlock-mcp` with verified Google OAuth, bounded loopback HTTP transport, request controls, and vault-backed tools.
 - Add vault-owned query embedding for semantic and hybrid search without moving search logic into MCP.
 - Add `matlock-scan` with asynchronous content-addressed evaluation, fail-closed scan states, ordered hooks, and bounded namespaced attributes.

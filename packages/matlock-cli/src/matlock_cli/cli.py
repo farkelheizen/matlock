@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime
 from enum import Enum
+from importlib.metadata import version
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -24,10 +25,11 @@ from matlock_db import (
     open_repository_for_binding,
 )
 from matlock_fs import FileSystemError
+from matlock_history import HistoryQuery, HistoryStore
 from matlock_ingest import IngestError
 from matlock_mcp import run_server
 from matlock_models import JSONValue, SearchRequest
-from matlock_vault import VaultError
+from matlock_vault import RestoreIndexError, VaultError
 
 from .config import AppConfig, ConfigurationError, load_config, parse_cli_overrides
 from .hooks import HookLoadError, load_user_hooks
@@ -36,6 +38,7 @@ from .services import ServiceBundle, build_services
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="matlock")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('matlock-cli')}")
     parser.add_argument("--config", help="configuration TOML path")
     parser.add_argument(
         "--set",
@@ -86,6 +89,33 @@ def _parser() -> argparse.ArgumentParser:
     scan.add_argument("--limit", type=int)
     scan.add_argument("--dry-run", action="store_true")
 
+    history = commands.add_parser("history", help="list local mutation and ingest history")
+    history.add_argument("--path")
+    history.add_argument("--from", dest="start_date", metavar="YYYY-MM-DD")
+    history.add_argument("--to", dest="end_date", metavar="YYYY-MM-DD")
+    history.add_argument("--source", choices=("mcp", "ingest", "restore"))
+    history.add_argument(
+        "--op",
+        choices=("create", "update", "delete", "observed_write", "observed_delete", "restore"),
+    )
+
+    diff = commands.add_parser("diff", help="diff two stored snapshot versions")
+    diff.add_argument("before_sha256")
+    diff.add_argument("after_sha256")
+    diff.add_argument("--before-label", default="before")
+    diff.add_argument("--after-label", default="after")
+
+    restore = commands.add_parser("restore", help="restore a stored snapshot and re-index it")
+    restore.add_argument("path")
+    restore.add_argument("snapshot_sha256")
+    restore.add_argument("--confirm", action="store_true")
+
+    compact_prune = commands.add_parser(
+        "compact-prune",
+        help="compact closed history logs and prune expired unreferenced snapshots",
+    )
+    compact_prune.add_argument("--dry-run", action="store_true")
+
     commands.add_parser("mcp", help="start the authenticated MCP server")
     return parser
 
@@ -104,6 +134,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ConfigurationError, HookLoadError) as exc:
         print(f"matlock: configuration error: {exc}", file=sys.stderr)
         return 2
+    except RestoreIndexError as exc:
+        print(
+            f"matlock: partial commit: {exc} (error_code={exc.error_code})",
+            file=sys.stderr,
+        )
+        return 1
     except (
         OSError,
         ValueError,
@@ -154,8 +190,65 @@ def _dispatch(args: argparse.Namespace, config: AppConfig) -> int:
     if args.command == "scan":
         _require_trusted_local(config)
         with build_services(config, load_embedding=False) as services:
-            report = asyncio.run(services.scanner.run_pass(limit=args.limit, dry_run=args.dry_run))
-            _write_json(report)
+            scan_report = asyncio.run(
+                services.scanner.run_pass(limit=args.limit, dry_run=args.dry_run)
+            )
+            _write_json(scan_report)
+        return 0
+    if args.command == "history":
+        _require_trusted_local(config)
+        query = HistoryQuery(
+            path=args.path,
+            start_date=_history_date(args.start_date, "--from"),
+            end_date=_history_date(args.end_date, "--to"),
+            source=args.source,
+            op=args.op,
+        )
+        with HistoryStore(config.state.directory / "history") as history_store:
+            events = list(history_store.iter_history(query))
+        _write_json({"count": len(events), "events": [event.to_dict() for event in events]})
+        return 0
+    if args.command == "diff":
+        _require_trusted_local(config)
+        with HistoryStore(config.state.directory / "history") as history_store:
+            difference = history_store.diff_versions(
+                args.before_sha256,
+                args.after_sha256,
+                before_label=args.before_label,
+                after_label=args.after_label,
+            )
+        _write_json(
+            {
+                "before_sha256": args.before_sha256,
+                "after_sha256": args.after_sha256,
+                "diff": difference,
+            }
+        )
+        return 0
+    if args.command == "restore":
+        _require_trusted_local(config)
+        if not args.confirm:
+            raise ConfigurationError("restore requires --confirm")
+        with build_services(config) as services:
+            result = services.vault.restore_document(args.path, args.snapshot_sha256)
+        _write_json(
+            {
+                "status": "restored",
+                "path": result.path,
+                "version": result.version,
+                "created": result.created,
+            }
+        )
+        return 0
+    if args.command == "compact-prune":
+        _require_trusted_local(config)
+        with HistoryStore(config.state.directory / "history") as history_store:
+            compaction_report = history_store.compact_and_prune(
+                min_snapshot_age_days=config.history.min_snapshot_age_days,
+                min_versions_per_path=config.history.min_versions_per_path,
+                dry_run=args.dry_run,
+            )
+        _write_json(compaction_report)
         return 0
     if args.command == "mcp":
         with build_services(
@@ -285,6 +378,15 @@ def _parse_filters(values: Sequence[str], label: str) -> dict[str, JSONValue]:
         except tomllib.TOMLDecodeError as exc:
             raise ConfigurationError(f"invalid TOML value in {label} filter {key}") from exc
     return filters
+
+
+def _history_date(value: str | None, label: str) -> date | None:
+    if value is None:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise ConfigurationError(f"{label} must use YYYY-MM-DD") from exc
 
 
 def _run_watcher(services: ServiceBundle) -> None:

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from matlock_cli import ConfigurationError, build_services, load_config
 from matlock_db import DatabaseConfig, RepositoryError, initialize_repository
+from matlock_history import HistoryError
 from matlock_models import SearchRequest
 
 
@@ -46,7 +47,13 @@ class ServiceCompositionTests(unittest.TestCase):
             self.assertIsNone(services.auth)
             self.assertIsNone(services.embedder)
             self.assertIsNone(services.mcp_server)
+            self.assertEqual(
+                services.history_store.root,
+                str((self.base / ".matlock" / "history").resolve()),
+            )
 
+        with self.assertRaisesRegex(HistoryError, "closed"):
+            list(services.history_store.iter_history())
         with self.assertRaisesRegex(RepositoryError, "closed"):
             services.repository.validate()
 

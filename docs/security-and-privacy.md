@@ -32,10 +32,28 @@ hooks. No scanner can guarantee detection of all secrets.
 
 Supply secrets through the environment or your secret manager, not TOML,
 examples, logs, or repository files. Protect SQLite indexes, OAuth state,
-backups, and any logs: derived data may contain private content. Treat hooks as
-trusted code; a metadata-merge hook is responsible for caller-specific
-authorization of the resulting metadata scope. Review enabled MCP tools and
-ACLs before exposing the service. See the [deployment guide](deployment/mcp-google-oidc-cloudflare.md).
+backups, and any logs: derived data may contain private content. History
+snapshots contain exact raw Markdown bytes and can include secrets or deleted
+content; event logs include paths, hashes, principal identifiers, and operation
+status. Keep the configured `[state].dir` on a private local filesystem: the
+history store uses `0700` directories and `0600` files, and rejects unsafe
+links and permissions. These modes do not replace host-level access controls,
+encrypted backups, or secure disposal.
+
+History and restore commands are local operator operations that require
+`auth.trusted_local = true`; trusted-local mode is not remote authentication.
+Restore is not exposed as an MCP tool. Capture is best-effort by default for
+ordinary operations; `history.snapshot_failure_policy = "fail_closed"` makes a
+failed required pre-image prevent an MCP update/delete. Ingest observation
+failures do not substitute for the existing ingest result. Retention runs only
+when an operator invokes `compact-prune`; compaction may coalesce repeated
+observation noise, while mutation, delete, restore, and required transition
+events are preserved. A dry-run is available before pruning.
+
+Treat hooks as trusted code; a metadata-merge hook is responsible for
+caller-specific authorization of the resulting metadata scope. Review enabled
+MCP tools and ACLs before exposing the service. See the
+[deployment guide](deployment/mcp-google-oidc-cloudflare.md).
 
 The real Gemini GUI through Cloudflare Tunnel with Google OIDC has not been
 accepted end-to end. Passing local tests or a simulated MCP demo is not evidence

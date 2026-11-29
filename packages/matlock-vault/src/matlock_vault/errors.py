@@ -1,5 +1,12 @@
+from matlock_models import ModelValidationError
+
+
 class VaultError(RuntimeError):
     """A vault operation could not safely complete."""
+
+
+class InvalidInput(ModelValidationError):
+    """A vault operation received invalid caller input."""
 
 
 class AccessDenied(VaultError):
@@ -28,6 +35,14 @@ class HookError(VaultError):
 
 class PartialCommitError(VaultError):
     """A file deletion committed but its derived index cleanup failed."""
+
+
+class RestoreIndexError(VaultError):
+    """A restored file was committed but its index catch-up failed."""
+
+    def __init__(self, error_code: str) -> None:
+        self.error_code = error_code
+        super().__init__("restore file was committed but index catch-up failed")
 
 
 class VaultConfigurationError(VaultError):

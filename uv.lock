@@ -15,6 +15,7 @@ members = [
     "matlock-cli",
     "matlock-db",
     "matlock-fs",
+    "matlock-history",
     "matlock-ingest",
     "matlock-mcp",
     "matlock-models",
@@ -1203,6 +1204,7 @@ dependencies = [
     { name = "matlock-auth" },
     { name = "matlock-db" },
     { name = "matlock-fs" },
+    { name = "matlock-history" },
     { name = "matlock-ingest" },
     { name = "matlock-mcp" },
     { name = "matlock-models" },
@@ -1221,6 +1223,7 @@ requires-dist = [
     { name = "matlock-auth", editable = "packages/matlock-auth" },
     { name = "matlock-db", editable = "packages/matlock-db" },
     { name = "matlock-fs", editable = "packages/matlock-fs" },
+    { name = "matlock-history", editable = "packages/matlock-history" },
     { name = "matlock-ingest", editable = "packages/matlock-ingest" },
     { name = "matlock-mcp", editable = "packages/matlock-mcp" },
     { name = "matlock-models", editable = "packages/matlock-models" },
@@ -1258,12 +1261,24 @@ dependencies = [
 requires-dist = [{ name = "matlock-models", editable = "packages/matlock-models" }]
 
 [[package]]
+name = "matlock-history"
+version = "3.0.0"
+source = { editable = "packages/matlock-history" }
+dependencies = [
+    { name = "matlock-models" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "matlock-models", editable = "packages/matlock-models" }]
+
+[[package]]
 name = "matlock-ingest"
 version = "3.0.0"
 source = { editable = "packages/matlock-ingest" }
 dependencies = [
     { name = "matlock-db" },
     { name = "matlock-fs" },
+    { name = "matlock-history" },
     { name = "matlock-models" },
     { name = "matlock-text" },
     { name = "watchdog" },
@@ -1273,6 +1288,7 @@ dependencies = [
 requires-dist = [
     { name = "matlock-db", editable = "packages/matlock-db" },
     { name = "matlock-fs", editable = "packages/matlock-fs" },
+    { name = "matlock-history", editable = "packages/matlock-history" },
     { name = "matlock-models", editable = "packages/matlock-models" },
     { name = "matlock-text", editable = "packages/matlock-text" },
     { name = "watchdog", specifier = ">=6,<7" },
@@ -1359,6 +1375,7 @@ dependencies = [
     { name = "matlock-auth" },
     { name = "matlock-db" },
     { name = "matlock-fs" },
+    { name = "matlock-history" },
     { name = "matlock-models" },
     { name = "matlock-text" },
 ]
@@ -1368,6 +1385,7 @@ requires-dist = [
     { name = "matlock-auth", editable = "packages/matlock-auth" },
     { name = "matlock-db", editable = "packages/matlock-db" },
     { name = "matlock-fs", editable = "packages/matlock-fs" },
+    { name = "matlock-history", editable = "packages/matlock-history" },
     { name = "matlock-models", editable = "packages/matlock-models" },
     { name = "matlock-text", editable = "packages/matlock-text" },
 ]

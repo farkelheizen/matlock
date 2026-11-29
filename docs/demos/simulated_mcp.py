@@ -23,8 +23,16 @@ FIXTURE = Path(__file__).parent / "observatory" / "vault"
 
 async def demonstrate(server: FastMCP) -> None:
     async with Client(server) as client:
-        result = await client.call_tool("full_text_search", {"keyword_query": "sparkles"})
-        print(json.dumps(result.structured_content, sort_keys=True))
+        search_result = await client.call_tool(
+            "full_text_search",
+            {"keyword_query": "sparkles"},
+        )
+        projects_result = await client.call_tool(
+            "get_distinct_metadata_strings",
+            {"field": "projects"},
+        )
+        print(json.dumps(search_result.structured_content, sort_keys=True))
+        print(projects_result.content[0].text)
 
 
 def main() -> None:
@@ -51,7 +59,14 @@ def main() -> None:
                 )
                 vault = VaultService(repository, filesystem, ingest.processing_fingerprint(), auth)
                 server = FastMCP("simulated-example", tasks=False)
-                register_tools(server, vault, ToolSelection(frozenset({"full_text_search"})), auth)
+                register_tools(
+                    server,
+                    vault,
+                    ToolSelection(
+                        frozenset({"full_text_search", "get_distinct_metadata_strings"})
+                    ),
+                    auth,
+                )
 
                 # This bypasses authentication middleware deliberately; do not use in production.
                 principal = Principal(

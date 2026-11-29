@@ -22,7 +22,14 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.tool import FunctionTool, ToolResult
 from matlock_auth import AuthService
 from matlock_models import Principal
-from matlock_vault import AccessDenied, DocumentNotFound, ResourceExhausted, VaultError
+from matlock_vault import (
+    AccessDenied,
+    DocumentNotFound,
+    InvalidCursor,
+    InvalidInput,
+    ResourceExhausted,
+    VaultError,
+)
 from pydantic import TypeAdapter, ValidationError
 
 from .auth import principal_from_access_token
@@ -260,9 +267,15 @@ class CallControls(Middleware):
         except (AccessDenied, DocumentNotFound):
             event["outcome"] = "unavailable"
             raise ToolError("unavailable") from None
-        except ValueError:
+        except (InvalidInput, InvalidCursor):
             event["outcome"] = "invalid_argument"
             raise ToolError("invalid_argument") from None
+        except ToolError as exc:
+            if isinstance(exc.__cause__, (InvalidInput, InvalidCursor)):
+                event["outcome"] = "invalid_argument"
+                raise ToolError("invalid_argument") from None
+            logging.getLogger(__name__).error("MCP tool call failed (%s)", type(exc).__name__)
+            raise ToolError("internal_error") from None
         except VaultError as exc:
             event["outcome"] = "unavailable"
             logging.getLogger(__name__).error("MCP vault operation failed (%s)", type(exc).__name__)

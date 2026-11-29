@@ -2,25 +2,67 @@
 
 Markdown files are authoritative; SQLite is a derived, rebuildable index.
 Ingestion inventories the vault, parses and chunks changed files, and replaces
-index state. The vault service combines index candidates with live filesystem
-hashes, authorization, and optional disclosure rules before returning data.
+index state. For search and document reads, the vault checks the index's
+processing fingerprint and the live file hash. Remote access also requires
+authorization; explicitly trusted local mode bypasses it. Scan-backed
+disclosure rules are optional.
+
 Writes publish files atomically, but indexing and scanning are separate:
-new or changed content can remain unavailable until they catch up.
+new or changed content can remain unavailable until indexing, and any required
+scanning, catch up.
+
+The diagram shows direct Matlock dependencies. Names after arrows are
+abbreviated: `db`, `fs`, `text`, `auth`, and `history` mean the corresponding
+`matlock-` packages.
 
 ```text
-matlock-cli (composition and configuration)
-  -> matlock-mcp -> matlock-vault (search and document operations)
-  -> matlock-ingest
-  -> matlock-scan
-matlock-vault, matlock-ingest, and matlock-scan use the infrastructure
-packages as needed: matlock-auth, matlock-db, matlock-fs, matlock-text
-  -> matlock-models
+Tier 4  Entry point  +----------------------------------------+
+                     | matlock-cli: composes all packages     |
+                     +----------------------------------------+
+
+Tier 3  Workers      +--------------------+  +-----------------+
+        and adapter  | matlock-ingest     |  | matlock-scan    |
+                     | -> db, fs, text,   |  | -> db           |
+                     |    history         |  |                 |
+                     +--------------------+  +-----------------+
+
+                     +--------------------+
+                     | matlock-mcp        |
+                     | -> auth            |
+                     +---------+----------+
+                               |
+                               v
+Tier 2  Service      +--------------------+
+                     | matlock-vault      |
+                     | -> auth, db, fs,   |
+                     |    text, history   |
+                     +--------------------+
+
+Tier 1  Infrastructure
+                     +------------+ +------------+ +--------------+
+                     | matlock-db | | matlock-fs | | matlock-text |
+                     +------------+ +------------+ +--------------+
+                     +--------------+ +-------------------+
+                     | matlock-auth | | matlock-history   |
+                     +--------------+ +-------------------+
+
+Tier 0  Shared types +----------------+
+                     | matlock-models |
+                     +----------------+
 ```
 
-The diagram is a simplified flow, not a complete import graph. Ingest and scan
-do not depend on each other; MCP talks to the vault rather than directly to
-SQLite or the filesystem. The [package index](packages/README.md) lists each
-distribution's responsibilities.
+Every package in tiers 1 through 4 also depends on `matlock-models`. Ingest and
+scan do not depend on each other. MCP delegates search and document operations
+to vault; it does not access DB or the filesystem directly.
+
+`matlock-history` stores private, content-addressed raw snapshots and append-only
+mutation/ingest events outside the vault. Vault mutations capture pre-images;
+ingest records observed changes. Restore is coordinated by the CLI so the
+restored bytes can be re-indexed without a vault-to-ingest dependency. History
+is a local operator facility, not an MCP tool.
+
+The [package index](packages/README.md) lists each distribution's
+responsibilities.
 
 SQLite is the implemented backend; PostgreSQL is not implemented. Keyword-only
 indexing uses the lightweight tokenizer and does not require embedding or a

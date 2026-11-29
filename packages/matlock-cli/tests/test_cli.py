@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
 
@@ -38,6 +40,22 @@ class CommandLineTests(unittest.TestCase):
         ):
             result = main(["--config", str(self.config), *arguments])
         return result, stdout.getvalue(), stderr.getvalue()
+
+    def test_version_exits_without_loading_configuration(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+            patch("matlock_cli.cli.load_config") as load_config,
+            self.assertRaises(SystemExit) as exit_context,
+        ):
+            main(["--config", str(self.config), "--version"])
+
+        self.assertEqual(exit_context.exception.code, 0)
+        self.assertEqual(stdout.getvalue(), f"matlock {version('matlock-cli')}\n")
+        self.assertEqual(stderr.getvalue(), "")
+        load_config.assert_not_called()
 
     def test_init_creates_parent_and_stores_generated_vault_id_without_auth_config(self) -> None:
         database = self.base / ".matlock" / "index.sqlite3"
@@ -143,6 +161,87 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(result, 0, error)
         scan_report = json.loads(output)
         self.assertEqual(scan_report["evaluated"], 2)
+
+    def test_history_diff_restore_and_prune_commands_replay_offline(self) -> None:
+        database = self.base / "index.sqlite3"
+        repository = initialize_repository(DatabaseConfig(database, "history-vault"))
+        repository.close()
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "history-vault"\n'
+            '[database]\npath = "index.sqlite3"\n'
+            "[auth]\ntrusted_local = true\n"
+        )
+        note = self.vault / "note.md"
+        original = b"# Original\nrestorable comet\n"
+        changed = b"# Changed\ncurrent asteroid\n"
+        note.write_bytes(original)
+
+        result, output, error = self.invoke("ingest", "--once")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["processed"], 1)
+        note.write_bytes(changed)
+        result, output, error = self.invoke("ingest", "--once")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["processed"], 1)
+
+        result, output, error = self.invoke("history", "--path", "note.md")
+        self.assertEqual(result, 0, error)
+        history = json.loads(output)
+        self.assertEqual(history["count"], 2)
+        original_sha = hashlib.sha256(original).hexdigest()
+        changed_sha = hashlib.sha256(changed).hexdigest()
+        self.assertEqual(
+            [event["snapshot_sha256"] for event in history["events"]],
+            [original_sha, changed_sha],
+        )
+
+        result, output, error = self.invoke("diff", original_sha, changed_sha)
+        self.assertEqual(result, 0, error)
+        difference = json.loads(output)["diff"]
+        self.assertIn("-restorable comet", difference)
+        self.assertIn("+current asteroid", difference)
+
+        result, _, error = self.invoke("restore", "note.md", original_sha)
+        self.assertEqual(result, 2)
+        self.assertIn("--confirm", error)
+        self.assertEqual(note.read_bytes(), changed)
+
+        result, output, error = self.invoke("restore", "note.md", original_sha, "--confirm")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["version"], original_sha)
+        self.assertEqual(note.read_bytes(), original)
+        result, output, error = self.invoke("search", "restorable", "--mode", "fts")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["total_count"], 1)
+
+        result, output, error = self.invoke("history", "--source", "restore")
+        self.assertEqual(result, 0, error)
+        restore_events = json.loads(output)["events"]
+        self.assertEqual(len(restore_events), 1)
+        self.assertEqual(restore_events[0]["restored_from_sha256"], original_sha)
+
+        result, output, error = self.invoke("compact-prune", "--dry-run")
+        self.assertEqual(result, 0, error)
+        self.assertTrue(json.loads(output)["dry_run"])
+
+    def test_history_commands_require_explicit_trusted_local_access(self) -> None:
+        self.write_config('[vault]\nroot = "vault"\n')
+        digest = "a" * 64
+
+        commands = (
+            ("history",),
+            ("diff", digest, digest),
+            ("restore", "note.md", digest, "--confirm"),
+            ("compact-prune", "--dry-run"),
+        )
+        for command in commands:
+            with self.subTest(command=command[0]):
+                result, output, error = self.invoke(*command)
+
+                self.assertEqual(result, 2)
+                self.assertEqual(output, "")
+                self.assertIn("auth.trusted_local=true", error)
+                self.assertFalse((self.base / ".matlock" / "history").exists())
 
     def test_clone_reassignment_requires_confirmation(self) -> None:
         database = self.base / "index.sqlite3"

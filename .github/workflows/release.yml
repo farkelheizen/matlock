@@ -53,7 +53,7 @@ jobs:
       - name: Publish distributions in dependency order
         run: |
           version="$(python -c 'import tomllib; print(tomllib.load(open("packages/matlock-models/pyproject.toml", "rb"))["project"]["version"])')"
-          for package in matlock_models matlock_db matlock_fs matlock_text matlock_auth matlock_vault matlock_ingest matlock_scan matlock_mcp matlock_cli; do
+          for package in matlock_models matlock_db matlock_fs matlock_text matlock_auth matlock_history matlock_vault matlock_ingest matlock_scan matlock_mcp matlock_cli; do
             uv publish --trusted-publishing always "release-dist/${package}-${version}-*.whl" "release-dist/${package}-${version}.tar.gz"
           done
       - name: Create GitHub release

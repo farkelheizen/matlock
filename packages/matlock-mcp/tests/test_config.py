@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from matlock_mcp import MCPServerConfig, MCPTransportConfig, tool_selection
+from matlock_mcp.config import ALL_TOOLS, DEFAULT_TOOLS
 
 
 def config(**overrides: object) -> MCPServerConfig:
@@ -21,6 +22,16 @@ def config(**overrides: object) -> MCPServerConfig:
 
 
 class MCPConfigTests(unittest.TestCase):
+    def test_distinct_string_metadata_tool_is_allowed_and_enabled_by_default(self) -> None:
+        tool_name = "get_distinct_metadata_strings"
+        self.assertIn(tool_name, ALL_TOOLS)
+        self.assertIn(tool_name, DEFAULT_TOOLS)
+        self.assertIn(tool_name, config().enabled_tools)
+        self.assertEqual(
+            tool_selection(config(enabled_tools=frozenset({tool_name}))).enabled_tools,
+            frozenset({tool_name}),
+        )
+
     def test_server_config_normalizes_allowlisted_email_and_hides_secrets(self) -> None:
         selected = config()
         self.assertEqual(selected.allowed_emails, frozenset({"alice@example.test"}))

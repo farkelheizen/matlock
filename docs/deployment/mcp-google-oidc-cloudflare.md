@@ -80,6 +80,22 @@ the defaults are 8 MiB and 60 calls/minute. Forwarded headers do not establish
 identity, and the server disables proxy-header trust. Google is the initial
 provider scope; do not assume other OIDC providers are supported as deployments.
 
+OAuth client registration HTTP failures produce a JSON event on standard error with
+the HTTP status and a fixed error category. The event excludes redirect URIs,
+request bodies, credentials, and provider error descriptions. An
+`invalid_redirect_uri` category means a requested client redirect was not
+allowed; compare the exact client URI with `allowed_redirect_uris` privately.
+`other` or `unavailable` means the response did not contain a recognized error
+category.
+
+For a private demo, `MATLOCK_MCP_DIAGNOSTIC_REDIRECTS=1` enables additional
+warnings showing rejected redirect origins and paths. It is off by default;
+set it to `0` or unset it and restart the server to disable it. URL credentials,
+queries, and fragments are omitted, and entries are bounded. **Paths can contain
+private identifiers or even secrets**; protect the log, do not share it, and
+enable this only temporarily on a trusted system. This setting does not change
+redirect validation.
+
 ## Validate and stop
 
 Run the [acceptance checklist](../demos/gemini-cloudflare-oidc-acceptance.md)

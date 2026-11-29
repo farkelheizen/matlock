@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from cryptography.fernet import Fernet
 from fastmcp.server.auth.auth import AccessToken as FastMCPAccessToken
@@ -24,6 +26,9 @@ from .config import MCPServerConfig
 
 GOOGLE_ISSUER = "https://accounts.google.com"
 _LOCAL_REDIRECT = re.compile(r"http://(localhost|127\.0\.0\.1):\*(/[^?#]*)?\Z")
+_LOGGER = logging.getLogger(__name__)
+_REDIRECT_LOG_LIMIT = 20
+_REDIRECT_LOG_LENGTH = 2048
 
 
 def _redirect_allowed(uri: str, patterns: tuple[str, ...]) -> bool:
@@ -118,6 +123,10 @@ class _StrictRedirectClient(ProxyDCRClient):
 class MCPGoogleProvider(GoogleProvider):
     def __init__(self, config: MCPServerConfig) -> None:
         self.config = config
+        diagnostic_redirects = os.environ.get("MATLOCK_MCP_DIAGNOSTIC_REDIRECTS", "0")
+        if diagnostic_redirects not in {"0", "1"}:
+            raise ValueError("MATLOCK_MCP_DIAGNOSTIC_REDIRECTS must be 0 or 1")
+        self._diagnostic_redirects = diagnostic_redirects == "1"
         _secure_state_directory(config.state_dir)
         jwt_key = derive_jwt_key(
             low_entropy_material=config.signing_key,
@@ -149,10 +158,41 @@ class MCPGoogleProvider(GoogleProvider):
         return verified if verified_google_email(verified, self.config) is not None else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        if not client_info.redirect_uris or any(
-            not _redirect_allowed(str(uri), self.config.allowed_redirect_uris)
-            for uri in client_info.redirect_uris
-        ):
+        redirects = client_info.redirect_uris or []
+        rejected = [
+            str(uri)
+            for uri in redirects
+            if not _redirect_allowed(str(uri), self.config.allowed_redirect_uris)
+        ]
+        if not redirects or rejected:
+            if self._diagnostic_redirects:
+                details = []
+                for uri in rejected[:_REDIRECT_LOG_LIMIT]:
+                    parsed = urlsplit(uri)
+                    redacted = urlunsplit(
+                        (parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, "", "")
+                    )
+                    details.append(
+                        {
+                            "redirect": redacted[:_REDIRECT_LOG_LENGTH],
+                            "truncated": len(redacted) > _REDIRECT_LOG_LENGTH,
+                            "userinfo_omitted": "@" in parsed.netloc,
+                            "query_omitted": "?" in uri.partition("#")[0],
+                            "fragment_omitted": "#" in uri,
+                        }
+                    )
+                _LOGGER.warning(
+                    "%s",
+                    json.dumps(
+                        {
+                            "event": "oauth_rejected_redirects",
+                            "submitted_count": len(redirects),
+                            "rejected_count": len(rejected),
+                            "rejected_redirects": details,
+                        },
+                        ensure_ascii=True,
+                    ),
+                )
             raise RegistrationError("invalid_redirect_uri", "Redirect URI is not allowed")
         await super().register_client(client_info)
 

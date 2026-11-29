@@ -1,0 +1,16 @@
+{
+  "settings": {
+    "window.title": "Matlock 3",
+    "chat.agent.enabled": true
+  },
+  "folders": [
+    {
+      "name": "matlock3 source",
+      "path": "."
+    },
+    {
+      "name": "matlock3 docs",
+      "path": "path_to_matlock3_local_docs"
+    }
+  ]
+}

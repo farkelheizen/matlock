@@ -2,6 +2,8 @@
 title: Telescope maintenance
 project: observatory
 category: maintenance
+projects: [observatory]
+tags: [demo, maintenance]
 ---
 # Telescope maintenance
 
