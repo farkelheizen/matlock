@@ -13,6 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from matlock_cli import main
+from matlock_cli.cli import _parser, _search_request
+from matlock_cli.config import load_config
 from matlock_db import DatabaseConfig, initialize_repository, open_repository
 
 
@@ -157,10 +159,38 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(search_result["total_count"], 1)
         self.assertEqual(search_result["candidates"][0]["document"]["path"], "note.md")
 
+        result, output, error = self.invoke("search", "sparkle", "--path-pattern", "other/*.md")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["total_count"], 0)
+        result, output, error = self.invoke(
+            "search", "--mode", "metadata", "--path-pattern", "*.md"
+        )
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["total_count"], 1)
+        result, _, error = self.invoke("search", "--mode", "metadata", "--path-pattern", "")
+        self.assertNotEqual(result, 0)
+        self.assertIn("path must be a non-empty string", error)
+        result, _, error = self.invoke(
+            "search", "--mode", "metadata", "--path-pattern", "*", "--path-pattern", "**"
+        )
+        self.assertNotEqual(result, 0)
+        self.assertIn("only once", error)
+
         result, output, error = self.invoke("scan")
         self.assertEqual(result, 0, error)
         scan_report = json.loads(output)
         self.assertEqual(scan_report["evaluated"], 2)
+
+    def test_path_pattern_is_passed_for_every_search_mode(self) -> None:
+        self.write_config('[vault]\nroot = "vault"\n[auth]\ntrusted_local = true\n')
+        config = load_config(self.config, env={})
+        for mode in ("metadata", "fts", "vector", "semantic", "hybrid"):
+            arguments = ["search", "query", "--mode", mode, "--path-pattern", "notes/**/*.md"]
+            if mode == "vector":
+                arguments += ["--vector", "1", "--embedding-space", "test"]
+            with self.subTest(mode=mode):
+                request = _search_request(_parser().parse_args(arguments), config)
+                self.assertEqual(request.path_pattern, "notes/**/*.md")
 
     def test_history_diff_restore_and_prune_commands_replay_offline(self) -> None:
         database = self.base / "index.sqlite3"

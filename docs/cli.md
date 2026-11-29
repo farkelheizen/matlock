@@ -42,7 +42,9 @@ is not exposed as an MCP tool. See the [snapshot recovery demo](demos/snapshot-r
 
 Search options: `--mode metadata|fts|vector|semantic|hybrid`,
 repeatable `--metadata-filter KEY=TOML_VALUE` and
-`--attribute-filter KEY=TOML_VALUE`, `--limit`, `--offset`, and `--cursor`.
+`--attribute-filter KEY=TOML_VALUE`, one optional `--path-pattern PATTERN`,
+`--limit`, `--offset`, and `--cursor`. The path filter works in every search
+mode; see [path-pattern syntax and performance](packages/matlock-vault.md#search-path-patterns).
 Vector mode takes repeated `--vector FLOAT` plus an embedding space from
 `--embedding-space` or configuration; these flags are invalid for other modes.
 Semantic and hybrid modes need an enabled compatible embedder; attribute
@@ -50,6 +52,7 @@ filters must be allowlisted. Example:
 
 ```sh
 matlock --config matlock.toml search --mode metadata --metadata-filter "category='observation'"
+matlock --config matlock.toml search --mode metadata --path-pattern 'projects/**/*.md'
 ```
 
 Commands normally emit JSON to stdout. Configuration/hook errors return 2;

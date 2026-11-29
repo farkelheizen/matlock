@@ -6,7 +6,7 @@ The workspace contains ten Python distributions, with `matlock-cli` composing
 the services and providing the `matlock` command.
 
 Matlock requires Python 3.11 or newer. This checkout targets the coordinated
-3.0.0 release; publication to PyPI is not implied by the version number.
+3.1.0 release; publication to PyPI is not implied by the version number.
 
 ## Get started
 
@@ -23,9 +23,9 @@ Initial dependency installation can require network access. Follow the
 [security and privacy guide](docs/security-and-privacy.md) before the
 [MCP deployment guide](docs/deployment/mcp-google-oidc-cloudflare.md).
 
-Once the coordinated 3.0.0 release is available on PyPI, install the CLI and
+Once the coordinated 3.1.0 release is available on PyPI, install the CLI and
 its matching Matlock dependencies into a Python virtual environment with
-`python -m pip install 'matlock-cli==3.0.0'`. Publication has not been verified.
+`python -m pip install 'matlock-cli==3.1.0'`. Publication has not been verified.
 
 ## Documentation
 

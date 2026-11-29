@@ -155,6 +155,8 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
                         ("metadata_search", {"metadata_filters": {"hook": True}}),
                         ("metadata_search", {"limit": 0}),
                         ("metadata_search", {"limit": 101}),
+                        ("metadata_search", {"path_pattern": ""}),
+                        ("metadata_search", {"path_pattern": "../private/*.md"}),
                         ("metadata_search", {"cursor": "invalid"}),
                         ("vector_search", {"vector": [0.0, 0.0], "embedding_space": "test"}),
                         ("get_distinct_metadata", {"field": ".."}),

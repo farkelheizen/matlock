@@ -74,6 +74,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     search.add_argument("--metadata-filter", action="append", default=[], metavar="KEY=TOML_VALUE")
     search.add_argument("--attribute-filter", action="append", default=[], metavar="KEY=TOML_VALUE")
+    search.add_argument("--path-pattern", action="append", default=[], metavar="PATTERN")
     search.add_argument("--limit", type=int, default=20)
     search.add_argument("--offset", type=int, default=0)
     search.add_argument("--cursor")
@@ -338,6 +339,9 @@ def _initialize_index(
 def _search_request(args: argparse.Namespace, config: AppConfig) -> SearchRequest:
     metadata_filters = _parse_filters(args.metadata_filter, "metadata")
     attribute_filters = _parse_filters(args.attribute_filter, "attribute")
+    if len(args.path_pattern) > 1:
+        raise ConfigurationError("--path-pattern may be specified only once")
+    path_pattern = args.path_pattern[0] if args.path_pattern else None
     if args.mode == "vector":
         if not args.vector:
             raise ConfigurationError("vector search requires one or more --vector values")
@@ -353,6 +357,7 @@ def _search_request(args: argparse.Namespace, config: AppConfig) -> SearchReques
             limit=args.limit,
             offset=args.offset,
             cursor=args.cursor,
+            path_pattern=path_pattern,
         )
     if args.vector or args.embedding_space:
         raise ConfigurationError("--vector and --embedding-space are only valid for vector search")
@@ -364,6 +369,7 @@ def _search_request(args: argparse.Namespace, config: AppConfig) -> SearchReques
         limit=args.limit,
         offset=args.offset,
         cursor=args.cursor,
+        path_pattern=path_pattern,
     )
 
 

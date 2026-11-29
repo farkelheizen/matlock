@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 3.1.0 (pending release)
+
+- Add case-sensitive path-pattern filters to MCP and CLI searches.
+- Add an MCP caller guide for path filtering.
+
 ## 3.0.0 (pending release)
 
 - Report invalid MCP tool input as `invalid_argument` instead of `internal_error`.

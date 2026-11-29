@@ -109,6 +109,7 @@ def register_tools(
         attribute_filters: dict[str, Any] | None = None,
         limit: int = 20,
         cursor: str | None = None,
+        path_pattern: str | None = None,
     ) -> dict[str, object]:
         """Find documents using metadata filters or allowlisted document./chunk. attributes."""
         request = _search_request(
@@ -118,6 +119,7 @@ def register_tools(
                 attribute_filters=_filters(attribute_filters),
                 limit=limit,
                 cursor=cursor,
+                path_pattern=path_pattern,
             )
         )
         return _search_result(vault.search(request, require_principal()))
@@ -128,6 +130,7 @@ def register_tools(
         attribute_filters: dict[str, Any] | None = None,
         limit: int = 20,
         cursor: str | None = None,
+        path_pattern: str | None = None,
     ) -> dict[str, object]:
         """Find authorized chunks matching a full-text phrase."""
         request = _search_request(
@@ -138,6 +141,7 @@ def register_tools(
                 attribute_filters=_filters(attribute_filters),
                 limit=limit,
                 cursor=cursor,
+                path_pattern=path_pattern,
             )
         )
         return _search_result(vault.search(request, require_principal()))
@@ -149,6 +153,7 @@ def register_tools(
         attribute_filters: dict[str, Any] | None = None,
         limit: int = 20,
         cursor: str | None = None,
+        path_pattern: str | None = None,
     ) -> dict[str, object]:
         """Find authorized chunks by a vector in the configured embedding space."""
         request = _search_request(
@@ -160,6 +165,7 @@ def register_tools(
                 attribute_filters=_filters(attribute_filters),
                 limit=limit,
                 cursor=cursor,
+                path_pattern=path_pattern,
             )
         )
         return _search_result(vault.search(request, require_principal()))
@@ -170,6 +176,7 @@ def register_tools(
         attribute_filters: dict[str, Any] | None = None,
         limit: int = 20,
         cursor: str | None = None,
+        path_pattern: str | None = None,
     ) -> dict[str, object]:
         """Find authorized chunks using the vault's configured query embedder."""
         request = _search_request(
@@ -180,6 +187,7 @@ def register_tools(
                 attribute_filters=_filters(attribute_filters),
                 limit=limit,
                 cursor=cursor,
+                path_pattern=path_pattern,
             )
         )
         return _search_result(vault.search(request, require_principal()))
@@ -190,6 +198,7 @@ def register_tools(
         attribute_filters: dict[str, Any] | None = None,
         limit: int = 20,
         cursor: str | None = None,
+        path_pattern: str | None = None,
     ) -> dict[str, object]:
         """Combine authorized full-text and semantic results with reciprocal-rank fusion."""
         request = _search_request(
@@ -200,6 +209,7 @@ def register_tools(
                 attribute_filters=_filters(attribute_filters),
                 limit=limit,
                 cursor=cursor,
+                path_pattern=path_pattern,
             )
         )
         return _search_result(vault.search(request, require_principal()))

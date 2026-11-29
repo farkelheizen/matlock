@@ -28,6 +28,15 @@ _DIGEST = "a" * 64
 
 
 class PathAndJSONTests(unittest.TestCase):
+    def test_search_path_pattern_validation(self) -> None:
+        self.assertIsNone(SearchRequest().path_pattern)
+        self.assertEqual(
+            SearchRequest(path_pattern="notes/**/a[*].md").path_pattern, "notes/**/a[*].md"
+        )
+        for pattern in ("", "/absolute", "a/../b", "a//b", "a\\b", "\ud800", "x" * 4097):
+            with self.subTest(pattern=pattern), self.assertRaises(ValueError):
+                SearchRequest(path_pattern=pattern)
+
     def test_canonical_paths_preserve_unicode_and_reject_unsafe_components(self) -> None:
         self.assertEqual(canonical_relative_path("notes/café.md"), "notes/café.md")
         for path in ("", "/absolute.md", "C:/notes.md", "a//b.md", "./a.md", "a/../b.md"):

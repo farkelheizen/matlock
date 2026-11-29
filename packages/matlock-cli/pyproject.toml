@@ -4,24 +4,24 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-cli"
-version = "3.0.0"
+version = "3.1.0"
 description = "Unified Matlock 3 command-line interface and composition root"
 requires-python = ">=3.11"
 dependencies = [
-    "matlock-auth==3.0.0",
-    "matlock-db==3.0.0",
-    "matlock-fs==3.0.0",
-    "matlock-history==3.0.0",
-    "matlock-ingest==3.0.0",
-    "matlock-mcp==3.0.0",
-    "matlock-models==3.0.0",
-    "matlock-scan==3.0.0",
-    "matlock-text==3.0.0",
-    "matlock-vault==3.0.0",
+    "matlock-auth==3.1.0",
+    "matlock-db==3.1.0",
+    "matlock-fs==3.1.0",
+    "matlock-history==3.1.0",
+    "matlock-ingest==3.1.0",
+    "matlock-mcp==3.1.0",
+    "matlock-models==3.1.0",
+    "matlock-scan==3.1.0",
+    "matlock-text==3.1.0",
+    "matlock-vault==3.1.0",
 ]
 
 [project.optional-dependencies]
-embedding = ["matlock-text[embedding]==3.0.0"]
+embedding = ["matlock-text[embedding]==3.1.0"]
 
 [project.scripts]
 matlock = "matlock_cli.cli:main"
