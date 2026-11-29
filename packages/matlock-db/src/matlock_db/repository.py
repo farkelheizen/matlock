@@ -11,6 +11,7 @@ import struct
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Protocol, TypeVar
 
@@ -291,6 +292,7 @@ class SQLiteIndexRepository:
     def read_snapshot(self) -> Iterator[SQLiteReadSnapshot]:
         self._ensure_operational()
         connection = self._connect(readonly=True)
+        snapshot: SQLiteReadSnapshot | None = None
         try:
             connection.execute("BEGIN")
             metadata = validate_schema(
@@ -299,10 +301,13 @@ class SQLiteIndexRepository:
             )
             self._check_binding(metadata)
             self._check_embedding_space(metadata)
-            yield SQLiteReadSnapshot(connection, self.config)
+            snapshot = SQLiteReadSnapshot(connection, self.config)
+            yield snapshot
         except sqlite3.Error as exc:
             raise RepositoryError("Unable to read a consistent index snapshot") from exc
         finally:
+            if snapshot is not None:
+                snapshot._clear_vector_candidates()
             if connection.in_transaction:
                 connection.rollback()
             connection.close()
@@ -1017,6 +1022,10 @@ class SQLiteReadSnapshot:
     def __init__(self, connection: sqlite3.Connection, config: DatabaseConfig) -> None:
         self._connection = connection
         self._config = config
+        self._vector_cache: tuple[str, list[SearchCandidate]] | None = None
+
+    def _clear_vector_candidates(self) -> None:
+        self._vector_cache = None
 
     def get_document(self, path: str) -> IndexedDocument | None:
         from matlock_models import canonical_relative_path
@@ -1076,17 +1085,23 @@ class SQLiteReadSnapshot:
         offset = _cursor_offset(cursor, fingerprint)
         if cursor is None:
             offset = request.offset
+        if channel is not SearchChannel.VECTOR:
+            self._clear_vector_candidates()
         if channel is SearchChannel.METADATA:
             candidates = self._metadata_candidates(request)
         elif channel is SearchChannel.FTS:
             candidates = self._fts_candidates(request)
         elif channel is SearchChannel.VECTOR:
-            candidates = self._vector_candidates(request)
+            if self._vector_cache is None or self._vector_cache[0] != fingerprint:
+                self._vector_cache = (fingerprint, self._vector_candidates(request))
+            candidates = self._vector_cache[1]
         else:
             raise ValueError("unsupported search channel")
         page = candidates[offset : offset + page_size + 1]
         has_more = len(page) > page_size
         selected = page[:page_size]
+        if channel is SearchChannel.VECTOR:
+            selected = deepcopy(selected)
         next_cursor = (
             _encode_cursor(offset + page_size, fingerprint) if has_more else None
         )

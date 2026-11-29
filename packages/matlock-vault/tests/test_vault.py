@@ -17,6 +17,7 @@ from matlock_auth import (
     RuleEffect,
 )
 from matlock_db import DatabaseConfig, initialize_repository
+from matlock_db.repository import SQLiteReadSnapshot
 from matlock_fs import VaultFS
 from matlock_history import HistoryIntegrityError, HistoryStore
 from matlock_models import (
@@ -27,6 +28,7 @@ from matlock_models import (
     JSONObject,
     Principal,
     ResourceScope,
+    SearchCandidate,
     SearchRequest,
 )
 from matlock_text import (
@@ -939,6 +941,78 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(semantic.candidates[0].document.path, "a.md")
         self.assertEqual(hybrid.candidates[0].document.path, "a.md")
         self.assertEqual(embedder.queries, ["semantic phrase", "shared"])
+
+    def test_paged_semantic_and_hybrid_search_keep_visibility_and_ranking(self) -> None:
+        self.repository.close()
+        self.repository = initialize_repository(
+            DatabaseConfig(
+                Path(self.temp.name) / "paged-vector-index.sqlite3",
+                "vault-test",
+                vector_dimensions=2,
+                embedding_space="demo-space",
+            )
+        )
+        for path in ("a.md", "b.md", "c.md", "private/x.md", "z.md"):
+            self.add_document(path, "common text", {}, (1.0, 0.0))
+        self.external_write("b.md", "changed", {})
+        auth = AuthService(
+            OIDCVerifier(
+                OIDCConfig(
+                    issuer="https://accounts.google.com",
+                    audience="matlock-test-client",
+                    jwks_uri="https://www.googleapis.com/oauth2/v3/certs",
+                )
+            ),
+            PrincipalResolver({}),
+            (
+                ACLRule("*", frozenset({Action.SEARCH, Action.READ}), RuleEffect.ALLOW),
+                ACLRule(
+                    "*",
+                    frozenset({Action.SEARCH, Action.READ}),
+                    RuleEffect.DENY,
+                    path_prefix="private",
+                ),
+            ),
+        )
+        principal = Principal("alice@example.com", "https://accounts.google.com")
+        service = self.make_service(
+            auth_service=auth, query_embedder=QueryEmbedder(), embedding_space="demo-space"
+        )
+        original = SQLiteReadSnapshot._vector_candidates
+        passes = 0
+
+        def count_passes(
+            snapshot: SQLiteReadSnapshot, search: SearchRequest
+        ) -> list[SearchCandidate]:
+            nonlocal passes
+            passes += 1
+            return original(snapshot, search)
+
+        with (
+            patch("matlock_vault.service._CANDIDATE_PAGE_SIZE", 2),
+            patch.object(SQLiteReadSnapshot, "_vector_candidates", count_passes),
+            patch.object(self.filesystem, "read_file", wraps=self.filesystem.read_file) as read,
+        ):
+            for mode in ("semantic", "hybrid"):
+                with self.subTest(mode=mode):
+                    request = SearchRequest(query="common", mode=mode, limit=2)
+                    first = service.search(request, principal)
+                    self.assertEqual(first.total_count, 3)
+                    self.assertEqual(
+                        [candidate.document.path for candidate in first.candidates],
+                        ["a.md", "c.md"],
+                    )
+                    self.assertEqual([candidate.rank for candidate in first.candidates], [1, 2])
+                    self.assertIsNotNone(first.next_cursor)
+                    second = service.search(
+                        SearchRequest(query="common", mode=mode, limit=2, cursor=first.next_cursor),
+                        principal,
+                    )
+                    self.assertEqual(second.total_count, 3)
+                    self.assertEqual(second.candidates[0].document.path, "z.md")
+                    self.assertEqual(second.candidates[0].rank, 3)
+            self.assertEqual(passes, 4)
+            self.assertNotIn("private/x.md", [call.args[0] for call in read.call_args_list])
 
 
 if __name__ == "__main__":

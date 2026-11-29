@@ -6,7 +6,9 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from matlock_db import (
     BusyError,
@@ -18,11 +20,13 @@ from matlock_db import (
     open_repository,
     open_repository_for_binding,
 )
+from matlock_db.repository import SQLiteReadSnapshot
 from matlock_models import (
     Chunk,
     IndexedDocument,
     LegacyBackfillTarget,
     LegacyDocumentBackfill,
+    SearchCandidate,
     SearchChannel,
     SearchRequest,
 )
@@ -83,6 +87,89 @@ class RepositoryTests(unittest.TestCase):
             connection.close()
         with self.assertRaises(VaultBindingError):
             open_repository(DatabaseConfig(self.path, "another-vault"))
+
+    def test_vector_pages_reuse_snapshot_results_without_leaking_mutations(self) -> None:
+        for path, vector in (
+            ("a.md", [1.0, 0.0]),
+            ("b.md", [0.8, 0.2]),
+            ("c.md", [0.0, 1.0]),
+        ):
+            document = doc(path, path)
+            if path == "a.md":
+                document = replace(
+                    document, effective_metadata={"topic": "a", "nested": {"tag": "original"}}
+                )
+            self.repository.replace_document(document, [chunk(path, 0, path)], [vector])
+        request = SearchRequest(
+            mode="vector", query_vector=(1.0, 0.0), embedding_space="test-space"
+        )
+        original = SQLiteReadSnapshot._vector_candidates
+        passes = 0
+
+        def count_passes(
+            snapshot: SQLiteReadSnapshot, search: SearchRequest
+        ) -> list[SearchCandidate]:
+            nonlocal passes
+            passes += 1
+            return original(snapshot, search)
+
+        with patch.object(SQLiteReadSnapshot, "_vector_candidates", count_passes):
+            with self.repository.read_snapshot() as snapshot:
+                first = snapshot.search_candidates(request, SearchChannel.VECTOR, None, 1)
+                self.assertEqual(first.candidates[0].document.path, "a.md")
+                first.candidates[0].document.effective_metadata["topic"] = "modified"
+                nested = first.candidates[0].document.effective_metadata["nested"]
+                assert isinstance(nested, dict)
+                nested["tag"] = "modified"
+                second = snapshot.search_candidates(
+                    request, SearchChannel.VECTOR, first.next_cursor, 1
+                )
+                self.assertEqual(second.candidates[0].document.path, "b.md")
+                again = snapshot.search_candidates(request, SearchChannel.VECTOR, None, 1)
+                self.assertEqual(again.candidates[0].document.effective_metadata["topic"], "a")
+                self.assertEqual(
+                    again.candidates[0].document.effective_metadata["nested"],
+                    {"tag": "original"},
+                )
+                self.assertEqual(passes, 1)
+                with self.assertRaises(ValueError):
+                    snapshot.search_candidates(request, SearchChannel.VECTOR, "invalid", 1)
+                self.assertEqual(passes, 1)
+
+                changed = doc("a.md", "updated")
+                self.repository.replace_document(
+                    changed, [chunk("a.md", 0, "updated")], [[1.0, 0.0]]
+                )
+                self.assertEqual(
+                    snapshot.search_candidates(request, SearchChannel.VECTOR, None, 1)
+                    .candidates[0]
+                    .document.body,
+                    "a.md",
+                )
+                filtered = SearchRequest(
+                    mode="vector",
+                    query_vector=(1.0, 0.0),
+                    embedding_space="test-space",
+                    metadata_filters={"topic": "b"},
+                )
+                result = snapshot.search_candidates(filtered, SearchChannel.VECTOR, None, 1)
+                self.assertEqual(result.candidates[0].document.path, "b.md")
+                self.assertEqual(passes, 2)
+                other_vector = SearchRequest(
+                    mode="vector", query_vector=(0.0, 1.0), embedding_space="test-space"
+                )
+                result = snapshot.search_candidates(other_vector, SearchChannel.VECTOR, None, 1)
+                self.assertEqual(result.candidates[0].document.path, "c.md")
+                self.assertEqual(passes, 3)
+
+            with self.assertRaises(sqlite3.ProgrammingError):
+                snapshot.search_candidates(other_vector, SearchChannel.VECTOR, None, 1)
+            self.assertEqual(passes, 4)
+
+            with self.repository.read_snapshot() as snapshot:
+                result = snapshot.search_candidates(request, SearchChannel.VECTOR, None, 1)
+                self.assertEqual(result.candidates[0].document.body, "updated")
+                self.assertEqual(passes, 5)
 
     def test_upsert_atomicity_fts_vector_and_single_read_snapshot(self) -> None:
         first = doc("first.md", "lunar note", raw="raw-first")

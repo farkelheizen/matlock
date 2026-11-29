@@ -8,3 +8,7 @@ requests. Matlock dependency: `matlock-models`. PostgreSQL is not implemented.
 
 Repository callers must close opened repositories. See the repository tests for
 transaction, migration, and vault-binding behavior.
+
+Vector candidate pages for the same query reuse a snapshot-scoped computation.
+The cache is discarded when the snapshot closes; authorization and freshness
+checks remain the vault service's responsibility.
