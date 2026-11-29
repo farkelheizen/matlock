@@ -3,8 +3,10 @@
 Matlock's eleven distributions use a **single lockstep version**. The intended
 first release is 3.0.0. Their internal dependencies are pinned to exactly that
 version, including the embedding extra: every release must update and publish
-all eleven distributions together. This checkout's version does not itself imply
-that packages or a release have been published.
+all eleven distributions together. Changes after the 3.0.0 baseline go under
+Unreleased and receive a coordinated new version for the next release. This
+checkout's version does not itself imply that packages or a release have been
+published.
 
 ## Preparation
 
@@ -19,7 +21,8 @@ that packages or a release have been published.
 3. Update all eleven manifest versions **and every internal exact requirement**
    to the same new version. Run `uv lock` and commit the resulting lockfile.
    Preserve public package names and the CLI entry point.
-4. Review the changelog and document the release's user-visible changes. Run
+4. Review the changelog, document the release's user-visible changes, and
+   replace its pending-release marker with the release date when releasing. Run
    the checks in [contributing](contributing.md). Verify the intended release
    commit has been reviewed and the release workflow is present on the default
    branch before attempting a manual dispatch.

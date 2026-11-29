@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.0 (pending release)
+
 - Report invalid MCP tool input as `invalid_argument` instead of `internal_error`.
 - Avoid repeatedly loading and validating document bodies for each vector-search chunk.
 - Avoid repeatedly recomputing vector candidates across pages within a read snapshot.
