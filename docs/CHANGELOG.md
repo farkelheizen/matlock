@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add case-sensitive path-pattern filters to MCP and CLI searches.
+
 ## 3.0.0 (pending release)
 
 - Report invalid MCP tool input as `invalid_argument` instead of `internal_error`.

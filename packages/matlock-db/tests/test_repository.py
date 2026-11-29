@@ -77,6 +77,60 @@ class RepositoryTests(unittest.TestCase):
         self.repository.close()
         self.temp.cleanup()
 
+    def test_path_patterns_filter_all_candidate_channels_and_bind_cursors(self) -> None:
+        paths = (
+            "notes/a.md",
+            "notes/.hidden.md",
+            "notes/sub/b.md",
+            "notes/a*.md",
+            "notes/a[*].md",
+            "notes/[x]?.md",
+            "notes/café.md",
+            "notes/\U0010ffffa.md",
+            "notes/' OR 1=1 --.md",
+            "Notes/a.md",
+            "notes-other/a.md",
+        )
+        for path in paths:
+            document = doc(path, "shared")
+            self.repository.replace_document(document, [chunk(path, 0, "shared")], [[1.0, 0.0]])
+        cases = {
+            "notes/*.md": set(paths[:2] + paths[3:9]),
+            "notes/**/*.md": set(paths[:9]),
+            "notes/**": set(paths[:9]),
+            "notes/a[*].md": {"notes/a*.md"},
+            "notes/[x]?.md": {"notes/[x]?.md"},
+            "notes/caf*.md": {"notes/café.md"},
+            "notes/\U0010ffff*.md": {"notes/\U0010ffffa.md"},
+            "notes/' OR 1=1 --.md": {"notes/' OR 1=1 --.md"},
+            "Notes/a.md": {"Notes/a.md"},
+        }
+        with self.repository.read_snapshot() as snapshot:
+            for pattern, expected in cases.items():
+                for channel in (SearchChannel.METADATA, SearchChannel.FTS, SearchChannel.VECTOR):
+                    request = SearchRequest(
+                        mode="vector" if channel is SearchChannel.VECTOR else "fts",
+                        query="shared",
+                        query_vector=(1.0, 0.0),
+                        embedding_space="test-space",
+                        path_pattern=pattern,
+                    )
+                    with self.subTest(pattern=pattern, channel=channel):
+                        page = snapshot.search_candidates(request, channel, None, 100)
+                        self.assertEqual(
+                            {candidate.document.path for candidate in page.candidates}, expected
+                        )
+            request = SearchRequest(mode="metadata", path_pattern="notes/**/*.md")
+            first = snapshot.search_candidates(request, SearchChannel.METADATA, None, 1)
+            self.assertIsNotNone(first.next_cursor)
+            with self.assertRaises(ValueError):
+                snapshot.search_candidates(
+                    replace(request, path_pattern="notes/*.md"),
+                    SearchChannel.METADATA,
+                    first.next_cursor,
+                    1,
+                )
+
     def test_initialize_wal_binding_and_schema_validation(self) -> None:
         self.repository.validate()
         self.assertEqual(self.repository.get_vault_id(), "vault-test")

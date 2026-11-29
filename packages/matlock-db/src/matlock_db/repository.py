@@ -40,6 +40,7 @@ from .errors import (
     VaultBindingError,
     VectorUnavailable,
 )
+from .path_pattern import PathPattern, prefix_upper_bound
 from .schema import (
     LEGACY_SCHEMA_VERSIONS,
     SCHEMA_VERSION,
@@ -1135,8 +1136,10 @@ class SQLiteReadSnapshot:
         )
 
     def _metadata_candidates(self, request: SearchRequest) -> list[SearchCandidate]:
+        condition, parameters = self._path_condition(request)
         rows = self._connection.execute(
-            "SELECT * FROM source_documents ORDER BY path"
+            f"SELECT d.* FROM source_documents d WHERE {condition} ORDER BY d.path",
+            parameters,
         ).fetchall()
         candidates: list[SearchCandidate] = []
         for row in rows:
@@ -1153,17 +1156,18 @@ class SQLiteReadSnapshot:
         if not request.query.strip():
             raise ValueError("FTS search requires a non-empty query")
         literal_query = '"' + request.query.replace('"', '""') + '"'
+        condition, parameters = self._path_condition(request)
         rows = self._connection.execute(
-            """
+            f"""
             SELECT d.*,c.chunk_id,c.source_path,c.ordinal,c.content,c.content_sha256,
                    bm25(chunks_fts) AS relevance
             FROM chunks_fts
             JOIN chunks c ON c.id=chunks_fts.rowid
             JOIN source_documents d ON d.path=c.source_path
-            WHERE chunks_fts MATCH ?
+            WHERE chunks_fts MATCH ? AND {condition}
             ORDER BY relevance,c.source_path,c.ordinal,c.chunk_id
             """,
-            (literal_query,),
+            (literal_query, *parameters),
         ).fetchall()
         candidates: list[SearchCandidate] = []
         for rank, row in enumerate(rows, 1):
@@ -1199,16 +1203,18 @@ class SQLiteReadSnapshot:
             request.query_vector, int(dimensions)
         )
         vector = sqlite_vec.serialize_float32(request.query_vector)
+        condition, parameters = self._path_condition(request)
         rows = self._connection.execute(
-            """
+            f"""
             SELECT c.chunk_id,c.source_path,c.ordinal,c.content,c.content_sha256,
                    vec_distance_cosine(v.embedding,?) AS distance
             FROM vec_chunks v
             JOIN chunks c ON c.id=v.rowid
             JOIN source_documents d ON d.path=c.source_path
+            WHERE {condition}
             ORDER BY distance,c.source_path,c.ordinal,c.chunk_id
             """,
-            (vector,),
+            (vector, *parameters),
         ).fetchall()
         paths = sorted({str(row["source_path"]) for row in rows})
         documents: dict[str, IndexedDocument] = {}
@@ -1236,6 +1242,25 @@ class SQLiteReadSnapshot:
                 )
             )
         return candidates
+
+    def _path_condition(self, request: SearchRequest) -> tuple[str, tuple[str, ...]]:
+        if request.path_pattern is None:
+            return "1", ()
+        pattern = PathPattern.compile(request.path_pattern)
+        if pattern.exact:
+            return "d.path = ?", (pattern.prefix,)
+        self._connection.create_function(
+            "matlock_path_matches", 1, pattern.matches, deterministic=True
+        )
+        if not pattern.prefix:
+            return "matlock_path_matches(d.path)", ()
+        upper = prefix_upper_bound(pattern.prefix)
+        if upper is None:
+            return "d.path >= ? AND matlock_path_matches(d.path)", (pattern.prefix,)
+        return (
+            "d.path >= ? AND d.path < ? AND matlock_path_matches(d.path)",
+            (pattern.prefix, upper),
+        )
 
 
 def initialize_repository(config: DatabaseConfig) -> SQLiteIndexRepository:
@@ -1388,6 +1413,8 @@ def _request_fingerprint(
         ),
         "embedding_space": request.embedding_space,
     }
+    if request.path_pattern is not None:
+        payload["path_pattern"] = request.path_pattern
     return hashlib.sha256(_encode_json(payload).encode("utf-8")).hexdigest()
 
 

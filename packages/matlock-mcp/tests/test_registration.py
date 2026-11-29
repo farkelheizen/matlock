@@ -120,20 +120,32 @@ class MCPRegistrationTests(unittest.TestCase):
                     "metadata_filters": {"project": "demo"},
                     "attribute_filters": {"document.review": True},
                     "limit": 4,
+                    "path_pattern": "notes/**/*.md",
                 },
             )
             self.assertIsNotNone(result.structured_content)
 
-            await client.call_tool("full_text_search", {"keyword_query": "needle"})
-            await client.call_tool("semantic_search", {"semantic_query": "meaning"})
+            await client.call_tool(
+                "full_text_search", {"keyword_query": "needle", "path_pattern": "notes/**/*.md"}
+            )
+            await client.call_tool(
+                "semantic_search", {"semantic_query": "meaning", "path_pattern": "notes/**/*.md"}
+            )
             await client.call_tool(
                 "vector_search",
-                {"vector": [1.0, 0.0], "embedding_space": "demo-space"},
+                {
+                    "vector": [1.0, 0.0],
+                    "embedding_space": "demo-space",
+                    "path_pattern": "notes/**/*.md",
+                },
             )
-            await client.call_tool("hybrid_knowledge_search", {"query": "combined"})
+            await client.call_tool(
+                "hybrid_knowledge_search", {"query": "combined", "path_pattern": "notes/**/*.md"}
+            )
 
         calls = vault.search.call_args_list
         self.assertEqual(len(calls), 5)
+        self.assertTrue(all(call.args[0].path_pattern == "notes/**/*.md" for call in calls))
         self.assertEqual(calls[0].args[0].mode, "metadata")
         self.assertEqual(calls[0].args[0].metadata_filters, {"project": "demo"})
         self.assertEqual(calls[0].args[0].attribute_filters, {"document.review": True})

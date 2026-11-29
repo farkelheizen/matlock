@@ -623,7 +623,10 @@ class VaultService:
                 embedding_space=self.embedding_space,
             )
         normalized_request = replace(search_request, offset=0, cursor=None)
-        fingerprint = self._cursor_fingerprint("search", asdict(normalized_request), principal)
+        fingerprint_request = asdict(normalized_request)
+        if normalized_request.path_pattern is None:
+            fingerprint_request.pop("path_pattern")
+        fingerprint = self._cursor_fingerprint("search", fingerprint_request, principal)
         offset = self._request_offset(request.offset, request.cursor, fingerprint)
         budget = self._new_budget()
         with self.repository.read_snapshot() as snapshot:

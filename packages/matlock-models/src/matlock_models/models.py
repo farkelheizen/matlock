@@ -156,6 +156,7 @@ class SearchRequest:
     cursor: str | None = None
     query_vector: tuple[float, ...] | None = None
     embedding_space: str | None = None
+    path_pattern: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.query, str):
@@ -168,6 +169,14 @@ class SearchRequest:
             raise ValueError("offset must be a non-negative integer")
         _optional_string(self.cursor, "cursor")
         _optional_string(self.embedding_space, "embedding_space")
+        if self.path_pattern is not None:
+            canonical_relative_path(self.path_pattern)
+            if len(self.path_pattern) > 4096:
+                raise ValueError("path_pattern must not exceed 4096 characters")
+            try:
+                self.path_pattern.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError("path_pattern must contain valid Unicode") from exc
         if self.query_vector is not None:
             vector = tuple(self.query_vector)
             if not vector or any(

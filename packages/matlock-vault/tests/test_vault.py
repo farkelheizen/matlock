@@ -199,6 +199,26 @@ class VaultTests(unittest.TestCase):
         with self.assertRaises(InvalidCursor):
             self.service.search(SearchRequest(mode="metadata", cursor="invalid"))
 
+    def test_unfiltered_search_accepts_legacy_cursor(self) -> None:
+        self.add_document("a.md", "one")
+        self.add_document("b.md", "two")
+        legacy_request = {
+            "query": "",
+            "mode": "metadata",
+            "metadata_filters": {},
+            "attribute_filters": {},
+            "limit": 1,
+            "offset": 0,
+            "cursor": None,
+            "query_vector": None,
+            "embedding_space": None,
+        }
+        fingerprint = self.service._cursor_fingerprint("search", legacy_request, None)
+        cursor = self.service._encode_cursor(fingerprint, 1)
+
+        page = self.service.search(SearchRequest(mode="metadata", limit=1, cursor=cursor))
+        self.assertEqual([candidate.document.path for candidate in page.candidates], ["b.md"])
+
     def test_freshness_budget_exact_boundaries_and_all_or_error(self) -> None:
         _, _, first_raw = self.add_document("a.md", "one", {})
         _, _, second_raw = self.add_document("b.md", "two", {})
@@ -554,7 +574,7 @@ class VaultTests(unittest.TestCase):
         )
         self.repository.replace_document(document, [chunk, blocked_chunk])
         service = self.make_service(disclosure_policy=ScanDisclosurePolicy(_SCAN_FINGERPRINT))
-        request = SearchRequest(mode="metadata")
+        request = SearchRequest(mode="metadata", path_pattern="notes/**")
         self.assertEqual(service.search(request).total_count, 0)
         self.assertEqual(service.get_distinct_metadata_strings("projects"), ())
         with self.assertRaises(DocumentNotFound):
@@ -1006,7 +1026,9 @@ class VaultTests(unittest.TestCase):
         ):
             for mode in ("semantic", "hybrid"):
                 with self.subTest(mode=mode):
-                    request = SearchRequest(query="common", mode=mode, limit=2)
+                    request = SearchRequest(
+                        query="common", mode=mode, limit=2, path_pattern="**/*.md"
+                    )
                     first = service.search(request, principal)
                     self.assertEqual(first.total_count, 4)
                     self.assertEqual(
@@ -1016,7 +1038,13 @@ class VaultTests(unittest.TestCase):
                     self.assertEqual([candidate.rank for candidate in first.candidates], [1, 2])
                     self.assertIsNotNone(first.next_cursor)
                     second = service.search(
-                        SearchRequest(query="common", mode=mode, limit=2, cursor=first.next_cursor),
+                        SearchRequest(
+                            query="common",
+                            mode=mode,
+                            limit=2,
+                            cursor=first.next_cursor,
+                            path_pattern="**/*.md",
+                        ),
                         principal,
                     )
                     self.assertEqual(second.total_count, 4)
@@ -1026,6 +1054,16 @@ class VaultTests(unittest.TestCase):
                     )
                     self.assertEqual(second.candidates[0].rank, 3)
                     self.assertEqual(second.candidates[1].rank, 4)
+                    with self.assertRaises(InvalidCursor):
+                        service.search(
+                            SearchRequest(
+                                query="common",
+                                mode=mode,
+                                cursor=first.next_cursor,
+                                path_pattern="*.md",
+                            ),
+                            principal,
+                        )
             self.assertEqual(passes, 4)
             self.assertNotIn("private/x.md", [call.args[0] for call in read.call_args_list])
 
