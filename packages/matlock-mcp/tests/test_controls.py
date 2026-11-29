@@ -21,6 +21,7 @@ from matlock_mcp import AccessEvents, MCPServerConfig
 from matlock_mcp.controls import CallControls, RollingLimiter, current_principal
 from matlock_mcp.errors import MCPCallRejected
 from matlock_models import Principal
+from matlock_vault import AccessDenied, ResourceExhausted
 from mcp.types import CallToolRequestParams
 
 
@@ -271,6 +272,95 @@ class MCPControlTests(unittest.IsolatedAsyncioTestCase):
         event = json.loads(event_stream.getvalue())
         self.assertEqual(event["outcome"], "internal_error")
         self.assertNotIn("sensitive backend detail", event_stream.getvalue())
+
+    async def test_untyped_value_error_is_internal(self) -> None:
+        event_stream = io.StringIO()
+        controls = CallControls(
+            server_with_echo(),
+            auth_service(),
+            config(),
+            RollingLimiter(10),
+            events=AccessEvents(event_stream),
+        )
+
+        async def call_next(
+            context: MiddlewareContext[CallToolRequestParams],
+        ) -> ToolResult:
+            raise ValueError("private backend corruption")
+
+        with (
+            patch(
+                "matlock_mcp.controls.get_access_token",
+                return_value=access_token("alice@example.test"),
+            ),
+            self.assertRaisesRegex(ToolError, "^internal_error$"),
+        ):
+            await controls.on_call_tool(context(), call_next)
+        self.assertEqual(json.loads(event_stream.getvalue())["outcome"], "internal_error")
+        self.assertNotIn("private backend corruption", event_stream.getvalue())
+
+    async def test_existing_rejections_keep_their_categories(self) -> None:
+        for error, category in (
+            (AccessDenied("private"), "unavailable"),
+            (ResourceExhausted("private"), "resource_exhausted"),
+        ):
+            with self.subTest(category=category):
+                event_stream = io.StringIO()
+                controls = CallControls(
+                    server_with_echo(),
+                    auth_service(),
+                    config(),
+                    RollingLimiter(10),
+                    events=AccessEvents(event_stream),
+                )
+
+                async def call_next(
+                    context: MiddlewareContext[CallToolRequestParams],
+                    *,
+                    error: Exception = error,
+                ) -> ToolResult:
+                    raise error
+
+                with (
+                    patch(
+                        "matlock_mcp.controls.get_access_token",
+                        return_value=access_token("alice@example.test"),
+                    ),
+                    self.assertRaisesRegex(ToolError, f"^{category}$"),
+                ):
+                    await controls.on_call_tool(context(), call_next)
+                self.assertEqual(json.loads(event_stream.getvalue())["outcome"], category)
+                self.assertNotIn("private", event_stream.getvalue())
+
+    async def test_rate_limit_still_rejects_before_tool_execution(self) -> None:
+        event_stream = io.StringIO()
+        controls = CallControls(
+            server_with_echo(),
+            auth_service(),
+            config(),
+            RollingLimiter(1),
+            events=AccessEvents(event_stream),
+        )
+        calls = 0
+
+        async def call_next(
+            context: MiddlewareContext[CallToolRequestParams],
+        ) -> ToolResult:
+            nonlocal calls
+            calls += 1
+            return ToolResult(content=[])
+
+        with patch(
+            "matlock_mcp.controls.get_access_token",
+            return_value=access_token("alice@example.test"),
+        ):
+            await controls.on_call_tool(context(), call_next)
+            with self.assertRaisesRegex(ToolError, "^rate_limited$"):
+                await controls.on_call_tool(context(), call_next)
+        self.assertEqual(calls, 1)
+        self.assertEqual(
+            json.loads(event_stream.getvalue().splitlines()[-1])["outcome"], "rate_limited"
+        )
 
     async def test_concurrent_requests_keep_distinct_principals(self) -> None:
         server = server_with_echo()

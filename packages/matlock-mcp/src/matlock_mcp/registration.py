@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from typing import Any
 
@@ -14,7 +14,13 @@ from matlock_models import (
     SearchRequest,
     SearchResult,
 )
-from matlock_vault import DistinctMetadataResult, DocumentResult, VaultService, WriteResult
+from matlock_vault import (
+    DistinctMetadataResult,
+    DocumentResult,
+    InvalidInput,
+    VaultService,
+    WriteResult,
+)
 from mcp.types import TextContent
 
 from .config import ALL_TOOLS, ToolSelection
@@ -75,6 +81,13 @@ def _filters(value: dict[str, Any] | None) -> dict[str, Any]:
     return {} if value is None else value
 
 
+def _search_request(build: Callable[[], SearchRequest]) -> SearchRequest:
+    try:
+        return build()
+    except (TypeError, ValueError) as exc:
+        raise InvalidInput(str(exc)) from exc
+
+
 def register_tools(
     server: FastMCP,
     vault: VaultService,
@@ -97,13 +110,15 @@ def register_tools(
         limit: int = 20,
         cursor: str | None = None,
     ) -> dict[str, object]:
-        """Find authorized documents by metadata and allowlisted attributes."""
-        request = SearchRequest(
-            mode="metadata",
-            metadata_filters=_filters(metadata_filters),
-            attribute_filters=_filters(attribute_filters),
-            limit=limit,
-            cursor=cursor,
+        """Find documents using metadata filters or allowlisted document./chunk. attributes."""
+        request = _search_request(
+            lambda: SearchRequest(
+                mode="metadata",
+                metadata_filters=_filters(metadata_filters),
+                attribute_filters=_filters(attribute_filters),
+                limit=limit,
+                cursor=cursor,
+            )
         )
         return _search_result(vault.search(request, require_principal()))
 
@@ -115,13 +130,15 @@ def register_tools(
         cursor: str | None = None,
     ) -> dict[str, object]:
         """Find authorized chunks matching a full-text phrase."""
-        request = SearchRequest(
-            query=keyword_query,
-            mode="fts",
-            metadata_filters=_filters(metadata_filters),
-            attribute_filters=_filters(attribute_filters),
-            limit=limit,
-            cursor=cursor,
+        request = _search_request(
+            lambda: SearchRequest(
+                query=keyword_query,
+                mode="fts",
+                metadata_filters=_filters(metadata_filters),
+                attribute_filters=_filters(attribute_filters),
+                limit=limit,
+                cursor=cursor,
+            )
         )
         return _search_result(vault.search(request, require_principal()))
 
@@ -134,14 +151,16 @@ def register_tools(
         cursor: str | None = None,
     ) -> dict[str, object]:
         """Find authorized chunks by a vector in the configured embedding space."""
-        request = SearchRequest(
-            mode="vector",
-            query_vector=tuple(vector),
-            embedding_space=embedding_space,
-            metadata_filters=_filters(metadata_filters),
-            attribute_filters=_filters(attribute_filters),
-            limit=limit,
-            cursor=cursor,
+        request = _search_request(
+            lambda: SearchRequest(
+                mode="vector",
+                query_vector=tuple(vector),
+                embedding_space=embedding_space,
+                metadata_filters=_filters(metadata_filters),
+                attribute_filters=_filters(attribute_filters),
+                limit=limit,
+                cursor=cursor,
+            )
         )
         return _search_result(vault.search(request, require_principal()))
 
@@ -153,13 +172,15 @@ def register_tools(
         cursor: str | None = None,
     ) -> dict[str, object]:
         """Find authorized chunks using the vault's configured query embedder."""
-        request = SearchRequest(
-            query=semantic_query,
-            mode="semantic",
-            metadata_filters=_filters(metadata_filters),
-            attribute_filters=_filters(attribute_filters),
-            limit=limit,
-            cursor=cursor,
+        request = _search_request(
+            lambda: SearchRequest(
+                query=semantic_query,
+                mode="semantic",
+                metadata_filters=_filters(metadata_filters),
+                attribute_filters=_filters(attribute_filters),
+                limit=limit,
+                cursor=cursor,
+            )
         )
         return _search_result(vault.search(request, require_principal()))
 
@@ -171,13 +192,15 @@ def register_tools(
         cursor: str | None = None,
     ) -> dict[str, object]:
         """Combine authorized full-text and semantic results with reciprocal-rank fusion."""
-        request = SearchRequest(
-            query=query,
-            mode="hybrid",
-            metadata_filters=_filters(metadata_filters),
-            attribute_filters=_filters(attribute_filters),
-            limit=limit,
-            cursor=cursor,
+        request = _search_request(
+            lambda: SearchRequest(
+                query=query,
+                mode="hybrid",
+                metadata_filters=_filters(metadata_filters),
+                attribute_filters=_filters(attribute_filters),
+                limit=limit,
+                cursor=cursor,
+            )
         )
         return _search_result(vault.search(request, require_principal()))
 

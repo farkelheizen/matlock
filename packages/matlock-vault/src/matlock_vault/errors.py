@@ -1,5 +1,12 @@
+from matlock_models import ModelValidationError
+
+
 class VaultError(RuntimeError):
     """A vault operation could not safely complete."""
+
+
+class InvalidInput(ModelValidationError):
+    """A vault operation received invalid caller input."""
 
 
 class AccessDenied(VaultError):

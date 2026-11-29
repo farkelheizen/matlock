@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report invalid MCP tool input as `invalid_argument` instead of `internal_error`.
 - Avoid repeatedly loading and validating document bodies for each vector-search chunk.
 - Avoid repeatedly recomputing vector candidates across pages within a read snapshot.
 - Add authenticated `get_distinct_metadata_strings` for complete, bare-array enumeration of distinct string elements in array-valued metadata.

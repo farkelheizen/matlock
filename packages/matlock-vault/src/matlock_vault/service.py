@@ -55,6 +55,7 @@ from .errors import (
     DocumentNotFound,
     HookError,
     InvalidCursor,
+    InvalidInput,
     PartialCommitError,
     ResourceExhausted,
     RestoreIndexError,
@@ -86,6 +87,20 @@ _MISSING = _MissingValue()
 _RRF_CONSTANT = 60
 _CANDIDATE_PAGE_SIZE = 100
 _MAX_LIMIT = 100
+
+
+def _validate_input_path(path: str) -> None:
+    try:
+        canonical_relative_path(path)
+    except (TypeError, ValueError) as exc:
+        raise InvalidInput(str(exc)) from exc
+
+
+def _validate_input_version(version: str) -> None:
+    try:
+        canonical_sha256(version)
+    except (TypeError, ValueError) as exc:
+        raise InvalidInput(str(exc)) from exc
 
 
 class VaultService:
@@ -384,9 +399,9 @@ class VaultService:
         for field, expected in filters.items():
             domain, separator, key = field.partition(".")
             if not separator or domain not in ("document", "chunk"):
-                raise ValueError("attribute filter keys must start with document. or chunk.")
+                raise InvalidInput("attribute filter keys must start with document. or chunk.")
             if key not in self._attribute_filter_allowlist[domain]:
-                raise ValueError(f"attribute filter is not allowlisted: {field}")
+                raise InvalidInput(f"attribute filter is not allowlisted: {field}")
             if domain == "chunk":
                 if candidate.chunk is None:
                     return False
@@ -403,9 +418,9 @@ class VaultService:
         for field in filters:
             domain, separator, key = field.partition(".")
             if not separator or domain not in ("document", "chunk"):
-                raise ValueError("attribute filter keys must start with document. or chunk.")
+                raise InvalidInput("attribute filter keys must start with document. or chunk.")
             if key not in self._attribute_filter_allowlist[domain]:
-                raise ValueError(f"attribute filter is not allowlisted: {field}")
+                raise InvalidInput(f"attribute filter is not allowlisted: {field}")
 
     def _cursor_fingerprint(
         self, operation: str, request: object, principal: Principal | None
@@ -590,7 +605,7 @@ class VaultService:
         if not isinstance(request, SearchRequest):
             raise TypeError("request must be a SearchRequest")
         if request.limit > _MAX_LIMIT:
-            raise ValueError(f"limit must not exceed {_MAX_LIMIT}")
+            raise InvalidInput(f"limit must not exceed {_MAX_LIMIT}")
         self._validate_attribute_filters(request.attribute_filters)
         search_request = request
         if request.mode in ("semantic", "hybrid") and request.query_vector is None:
@@ -655,9 +670,9 @@ class VaultService:
     ) -> DistinctMetadataResult:
         self._validate_principal(principal)
         if not isinstance(field, str) or len(field) > 128 or _FIELD.fullmatch(field) is None:
-            raise ValueError("field must contain dot-separated identifiers")
+            raise InvalidInput("field must contain dot-separated identifiers")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _MAX_LIMIT:
-            raise ValueError(f"limit must be between 1 and {_MAX_LIMIT}")
+            raise InvalidInput(f"limit must be between 1 and {_MAX_LIMIT}")
         fingerprint = self._cursor_fingerprint(
             "distinct", {"field": field, "limit": limit}, principal
         )
@@ -726,7 +741,7 @@ class VaultService:
     ) -> tuple[str, ...]:
         self._validate_principal(principal)
         if not isinstance(field, str) or len(field) > 128 or _FIELD.fullmatch(field) is None:
-            raise ValueError("field must contain dot-separated identifiers")
+            raise InvalidInput("field must contain dot-separated identifiers")
         values: set[str] = set()
         budget = self._new_budget()
         with self.repository.read_snapshot() as snapshot:
@@ -770,7 +785,7 @@ class VaultService:
     def get_chunk(self, chunk_id: str, principal: Principal | None = None) -> Chunk:
         self._validate_principal(principal)
         if not isinstance(chunk_id, str) or _CHUNK_ID.fullmatch(chunk_id) is None:
-            raise ValueError("chunk_id must be a 24- or 64-character hexadecimal identifier")
+            raise InvalidInput("chunk_id must be a 24- or 64-character hexadecimal identifier")
         budget = self._new_budget()
         with self.repository.read_snapshot() as snapshot:
             chunk = snapshot.get_chunk(chunk_id)
@@ -811,7 +826,7 @@ class VaultService:
 
     def get_document(self, path: str, principal: Principal | None = None) -> DocumentResult:
         self._validate_principal(principal)
-        canonical_relative_path(path)
+        _validate_input_path(path)
         if not self._preauthorize_path(principal, Action.READ, path):
             raise AccessDenied("not authorized")
         budget = self._new_budget()
@@ -894,14 +909,17 @@ class VaultService:
         principal: Principal | None = None,
     ) -> WriteResult:
         self._validate_principal(principal)
-        canonical_relative_path(path)
+        _validate_input_path(path)
         if metadata is None and body is None:
-            raise ValueError("metadata or body is required")
+            raise InvalidInput("metadata or body is required")
         if body is not None and not isinstance(body, str):
             raise TypeError("body must be text or None")
-        submitted_patch = {} if metadata is None else json_object_copy(metadata)
+        try:
+            submitted_patch = {} if metadata is None else json_object_copy(metadata)
+        except (TypeError, ValueError) as exc:
+            raise InvalidInput(str(exc)) from exc
         if expected_version is not None:
-            canonical_sha256(expected_version)
+            _validate_input_version(expected_version)
         self._require_merge_hook_for_metadata_scopes()
         budget = self._new_budget()
         preimage_snapshot: FileSnapshot | None = None
@@ -913,7 +931,7 @@ class VaultService:
                 if not self._preauthorize_path(principal, Action.WRITE, path):
                     raise AccessDenied("not authorized")
                 if body is None:
-                    raise ValueError("creating a document requires a body")
+                    raise InvalidInput("creating a document requires a body")
                 final_metadata = self._merge_metadata(
                     principal,
                     path,
@@ -1006,8 +1024,8 @@ class VaultService:
         principal: Principal | None = None,
     ) -> None:
         self._validate_principal(principal)
-        canonical_relative_path(path)
-        canonical_sha256(expected_version)
+        _validate_input_path(path)
+        _validate_input_version(expected_version)
         if not self._preauthorize_path(principal, Action.DELETE, path):
             raise AccessDenied("not authorized")
         budget = self._new_budget()

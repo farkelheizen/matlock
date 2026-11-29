@@ -2,25 +2,219 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
+import tempfile
 import unittest
 from collections.abc import Mapping
+from contextlib import ExitStack
 from pathlib import Path
+from time import time
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
+from fastmcp.server.auth.auth import AccessToken
 from matlock_auth import AuthService, OIDCConfig, OIDCVerifier, PrincipalResolver
+from matlock_db import DatabaseConfig, initialize_repository
+from matlock_fs import VaultFS
 from matlock_mcp.config import MCPServerConfig, ToolSelection
 from matlock_mcp.controls import AccessEvents, CallControls, RollingLimiter
 from matlock_mcp.registration import register_tools
 from matlock_mcp.transport import RequestSizeLimit
+from matlock_models import Principal
+from matlock_vault import VaultService
+from mcp.types import TextContent
 from starlette.middleware import Middleware
 
 
 class MCPHTTPIntegrationTests(unittest.TestCase):
+    def test_invalid_input_is_classified_through_mcp_and_http(self) -> None:
+        for use_http in (False, True):
+            with self.subTest(use_http=use_http):
+                self._check_invalid_input(use_http)
+
+    def _check_invalid_input(self, use_http: bool) -> None:
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root = Path(temp)
+            vault_root = root / "vault"
+            vault_root.mkdir()
+            repository = initialize_repository(DatabaseConfig(root / "index.sqlite3", "test"))
+            filesystem = VaultFS(vault_root)
+            stack.callback(filesystem.close)
+            stack.callback(repository.close)
+            auth = AuthService(
+                OIDCVerifier(
+                    OIDCConfig(
+                        issuer="https://accounts.google.com",
+                        audience="client",
+                        jwks_uri="https://www.googleapis.com/oauth2/v3/certs",
+                    )
+                ),
+                PrincipalResolver({"alice@example.test": {"reader"}}),
+            )
+            vault = VaultService(
+                repository,
+                filesystem,
+                "a" * 64,
+                auth,
+                attribute_filter_allowlist={"document": ("allowed",)},
+            )
+            config = MCPServerConfig(
+                base_url="https://mcp.example.test",
+                google_client_id="client",
+                google_client_secret="oauth-client-secret",
+                signing_key="s" * 40,
+                allowed_emails=frozenset({"alice@example.test"}),
+                allowed_redirect_uris=("http://localhost:*/callback",),
+                state_dir=root / "state",
+                enabled_tools=frozenset(
+                    {
+                        "metadata_search",
+                        "vector_search",
+                        "get_distinct_metadata",
+                        "get_distinct_metadata_strings",
+                        "get_chunk",
+                        "get_document",
+                        "put_document",
+                        "delete_document",
+                    }
+                ),
+            )
+            events = io.StringIO()
+            server = FastMCP("input-integration-test", tasks=False)
+
+            def rewrite(
+                tool_name: str,
+                arguments: dict[str, Any],
+                user_email: str,
+                principal: Principal,
+            ) -> dict[str, Any]:
+                if arguments.get("metadata_filters") == {"hook": True}:
+                    arguments["attribute_filters"] = {"project": "private"}
+                return arguments
+
+            server.add_middleware(
+                CallControls(
+                    server,
+                    auth,
+                    config,
+                    RollingLimiter(100),
+                    (rewrite,),
+                    AccessEvents(events),
+                )
+            )
+            register_tools(server, vault, ToolSelection(config.enabled_tools), auth)
+            token = AccessToken(
+                token="opaque",
+                client_id="client",
+                scopes=["openid"],
+                expires_at=int(time()) + 60,
+                claims={
+                    "google_user_data": {
+                        "email": "alice@example.test",
+                        "verified_email": True,
+                    }
+                },
+            )
+            app = server.http_app()
+            tool_http_statuses: list[int] = []
+
+            async def record_response(response: httpx.Response) -> None:
+                if response.request.method == "POST":
+                    request = json.loads(response.request.content)
+                    if request.get("method") == "tools/call":
+                        tool_http_statuses.append(response.status_code)
+
+            def client_factory(
+                headers: Mapping[str, str] | None = None,
+                timeout: httpx.Timeout | None = None,
+                auth: httpx.Auth | None = None,
+                **kwargs: Any,
+            ) -> httpx.AsyncClient:
+                return httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://matlock.test",
+                    headers=headers,
+                    timeout=timeout,
+                    auth=auth,
+                    event_hooks={"response": [record_response]},
+                    **kwargs,
+                )
+
+            async def exercise(client: Client[Any]) -> None:
+                async with client:
+                    for name, arguments in (
+                        ("metadata_search", {"attribute_filters": {"project": "matlock3"}}),
+                        (
+                            "metadata_search",
+                            {"attribute_filters": {"document.secret": "private"}},
+                        ),
+                        ("metadata_search", {"metadata_filters": {"hook": True}}),
+                        ("metadata_search", {"limit": 0}),
+                        ("metadata_search", {"limit": 101}),
+                        ("metadata_search", {"cursor": "invalid"}),
+                        ("vector_search", {"vector": [0.0, 0.0], "embedding_space": "test"}),
+                        ("get_distinct_metadata", {"field": ".."}),
+                        ("get_distinct_metadata_strings", {"field": ".."}),
+                        ("get_chunk", {"chunk_id": "bad"}),
+                        ("get_document", {"path": "../bad.md"}),
+                        ("put_document", {"path": "test.md"}),
+                        ("delete_document", {"path": "test.md", "expected_version": "bad"}),
+                    ):
+                        result = await client.call_tool_mcp(name, arguments)
+                        self.assertTrue(result.isError)
+                        assert isinstance(result.content[0], TextContent)
+                        self.assertEqual(result.content[0].text, "invalid_argument")
+                        self.assertEqual(
+                            json.loads(events.getvalue().splitlines()[-1])["outcome"],
+                            "invalid_argument",
+                        )
+                    result = await client.call_tool_mcp(
+                        "metadata_search", {"metadata_filters": {"project": "matlock3"}}
+                    )
+                    self.assertFalse(result.isError)
+                    self.assertEqual(
+                        json.loads(events.getvalue().splitlines()[-1])["outcome"], "success"
+                    )
+                    result = await client.call_tool_mcp(
+                        "metadata_search",
+                        {"attribute_filters": {"document.allowed": "test"}},
+                    )
+                    self.assertFalse(result.isError)
+                    with patch.object(vault, "search", side_effect=ValueError("private detail")):
+                        result = await client.call_tool_mcp("metadata_search", {})
+                    self.assertTrue(result.isError)
+                    assert isinstance(result.content[0], TextContent)
+                    self.assertEqual(result.content[0].text, "internal_error")
+                    self.assertEqual(
+                        json.loads(events.getvalue().splitlines()[-1])["outcome"],
+                        "internal_error",
+                    )
+                    result = await client.call_tool_mcp("get_document", {"path": "denied.md"})
+                    self.assertTrue(result.isError)
+                    assert isinstance(result.content[0], TextContent)
+                    self.assertNotIn("denied.md", result.content[0].text)
+                    self.assertNotIn("private", events.getvalue())
+
+            async def run() -> None:
+                if use_http:
+                    async with app.router.lifespan_context(app):
+                        transport = StreamableHttpTransport(
+                            "http://matlock.test/mcp",
+                            httpx_client_factory=client_factory,
+                        )
+                        await exercise(Client(transport))
+                        self.assertTrue(tool_http_statuses)
+                        self.assertTrue(all(status == 200 for status in tool_http_statuses))
+                else:
+                    await exercise(Client(server))
+
+            with patch("matlock_mcp.controls.get_access_token", return_value=token):
+                asyncio.run(run())
+
     def test_http_mcp_authenticates_before_calling_vault(self) -> None:
         auth = AuthService(
             OIDCVerifier(
