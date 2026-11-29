@@ -50,6 +50,7 @@ from .schema import (
 )
 
 _FIELD_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_VECTOR_DOCUMENT_BATCH_SIZE = 500
 _T = TypeVar("_T")
 
 
@@ -1101,7 +1102,7 @@ class SQLiteReadSnapshot:
         has_more = len(page) > page_size
         selected = page[:page_size]
         if channel is SearchChannel.VECTOR:
-            selected = deepcopy(selected)
+            selected = [deepcopy(candidate) for candidate in selected]
         next_cursor = (
             _encode_cursor(offset + page_size, fingerprint) if has_more else None
         )
@@ -1200,7 +1201,7 @@ class SQLiteReadSnapshot:
         vector = sqlite_vec.serialize_float32(request.query_vector)
         rows = self._connection.execute(
             """
-            SELECT d.*,c.chunk_id,c.source_path,c.ordinal,c.content,c.content_sha256,
+            SELECT c.chunk_id,c.source_path,c.ordinal,c.content,c.content_sha256,
                    vec_distance_cosine(v.embedding,?) AS distance
             FROM vec_chunks v
             JOIN chunks c ON c.id=v.rowid
@@ -1209,9 +1210,20 @@ class SQLiteReadSnapshot:
             """,
             (vector,),
         ).fetchall()
+        paths = sorted({str(row["source_path"]) for row in rows})
+        documents: dict[str, IndexedDocument] = {}
+        for start in range(0, len(paths), _VECTOR_DOCUMENT_BATCH_SIZE):
+            batch = paths[start : start + _VECTOR_DOCUMENT_BATCH_SIZE]
+            placeholders = ",".join("?" for _ in batch)
+            document_rows = self._connection.execute(
+                f"SELECT * FROM source_documents WHERE path IN ({placeholders})", batch
+            )
+            for document_row in document_rows:
+                document = _document_from_row(document_row)
+                documents[document.path] = document
         candidates: list[SearchCandidate] = []
         for rank, row in enumerate(rows, 1):
-            document = _document_from_row(row)
+            document = documents[str(row["source_path"])]
             if not _matches_filters(document.effective_metadata, request.metadata_filters):
                 continue
             candidates.append(

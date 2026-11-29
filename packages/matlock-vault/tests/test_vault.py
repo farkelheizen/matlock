@@ -953,7 +953,18 @@ class VaultTests(unittest.TestCase):
             )
         )
         for path in ("a.md", "b.md", "c.md", "private/x.md", "z.md"):
-            self.add_document(path, "common text", {}, (1.0, 0.0))
+            document, first_chunk, _ = self.add_document(path, "common text", {}, (1.0, 0.0))
+            if path == "a.md":
+                second_chunk = Chunk(
+                    chunk_id=digest(path + "second")[:24],
+                    source_path=path,
+                    ordinal=1,
+                    text="common text",
+                    content_sha256=digest("common text"),
+                )
+                self.repository.replace_document(
+                    document, [first_chunk, second_chunk], [[1.0, 0.0], [1.0, 0.0]]
+                )
         self.external_write("b.md", "changed", {})
         auth = AuthService(
             OIDCVerifier(
@@ -997,10 +1008,10 @@ class VaultTests(unittest.TestCase):
                 with self.subTest(mode=mode):
                     request = SearchRequest(query="common", mode=mode, limit=2)
                     first = service.search(request, principal)
-                    self.assertEqual(first.total_count, 3)
+                    self.assertEqual(first.total_count, 4)
                     self.assertEqual(
                         [candidate.document.path for candidate in first.candidates],
-                        ["a.md", "c.md"],
+                        ["a.md", "a.md"],
                     )
                     self.assertEqual([candidate.rank for candidate in first.candidates], [1, 2])
                     self.assertIsNotNone(first.next_cursor)
@@ -1008,9 +1019,13 @@ class VaultTests(unittest.TestCase):
                         SearchRequest(query="common", mode=mode, limit=2, cursor=first.next_cursor),
                         principal,
                     )
-                    self.assertEqual(second.total_count, 3)
-                    self.assertEqual(second.candidates[0].document.path, "z.md")
+                    self.assertEqual(second.total_count, 4)
+                    self.assertEqual(
+                        [candidate.document.path for candidate in second.candidates],
+                        ["c.md", "z.md"],
+                    )
                     self.assertEqual(second.candidates[0].rank, 3)
+                    self.assertEqual(second.candidates[1].rank, 4)
             self.assertEqual(passes, 4)
             self.assertNotIn("private/x.md", [call.args[0] for call in read.call_args_list])
 

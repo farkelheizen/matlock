@@ -10,5 +10,7 @@ Repository callers must close opened repositories. See the repository tests for
 transaction, migration, and vault-binding behavior.
 
 Vector candidate pages for the same query reuse a snapshot-scoped computation.
+Vector searches load and validate each referenced document once per computation,
+rather than repeating its body for every chunk.
 The cache is discarded when the snapshot closes; authorization and freshness
 checks remain the vault service's responsibility.

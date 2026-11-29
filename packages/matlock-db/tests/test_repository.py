@@ -20,7 +20,7 @@ from matlock_db import (
     open_repository,
     open_repository_for_binding,
 )
-from matlock_db.repository import SQLiteReadSnapshot
+from matlock_db.repository import SQLiteReadSnapshot, _document_from_row
 from matlock_models import (
     Chunk,
     IndexedDocument,
@@ -87,6 +87,99 @@ class RepositoryTests(unittest.TestCase):
             connection.close()
         with self.assertRaises(VaultBindingError):
             open_repository(DatabaseConfig(self.path, "another-vault"))
+
+    def test_vector_candidates_materialize_each_document_once(self) -> None:
+        first = replace(
+            doc("a.md", "first"),
+            effective_metadata={"topic": "a", "nested": {"tag": "original"}},
+        )
+        chunks = [chunk(first.path, ordinal, f"chunk {ordinal}") for ordinal in range(3)]
+        self.repository.replace_document(first, chunks, [[1.0, 0.0]] * len(chunks))
+        second = doc("b.md", "second")
+        self.repository.replace_document(second, [chunk(second.path, 0, "chunk")], [[0.0, 1.0]])
+        unindexed = doc("unindexed.md", "unindexed")
+        self.repository.replace_document(unindexed, [])
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE source_documents SET body=? WHERE path=?", ("tampered", unindexed.path)
+            )
+        request = SearchRequest(
+            mode="vector", query_vector=(1.0, 0.0), embedding_space="test-space"
+        )
+        with (
+            patch("matlock_db.repository._VECTOR_DOCUMENT_BATCH_SIZE", 1),
+            patch("matlock_db.repository._document_from_row", wraps=_document_from_row) as load,
+        ):
+            with self.repository.read_snapshot() as snapshot:
+                page = snapshot.search_candidates(request, SearchChannel.VECTOR, None, 2)
+                self.assertEqual(
+                    [
+                        (item.document.path, item.chunk.ordinal, item.rank)
+                        for item in page.candidates
+                        if item.chunk is not None
+                    ],
+                    [("a.md", 0, 1), ("a.md", 1, 2)],
+                )
+                self.assertEqual([item.score for item in page.candidates], [1.0, 1.0])
+                self.assertEqual(load.call_count, 2)
+                nested = page.candidates[0].document.effective_metadata["nested"]
+                assert isinstance(nested, dict)
+                nested["tag"] = "modified"
+                self.assertEqual(
+                    page.candidates[1].document.effective_metadata["nested"], {"tag": "original"}
+                )
+                next_page = snapshot.search_candidates(
+                    request, SearchChannel.VECTOR, page.next_cursor, 2
+                )
+                self.assertEqual(
+                    [
+                        (item.document.path, item.chunk.ordinal, item.rank)
+                        for item in next_page.candidates
+                        if item.chunk is not None
+                    ],
+                    [("a.md", 2, 3), ("b.md", 0, 4)],
+                )
+                self.assertEqual(
+                    next_page.candidates[0].document.effective_metadata["nested"],
+                    {"tag": "original"},
+                )
+                self.assertEqual([item.score for item in next_page.candidates], [1.0, 0.0])
+                self.assertIsNone(next_page.next_cursor)
+                self.assertEqual(load.call_count, 2)
+
+                filtered = SearchRequest(
+                    mode="vector",
+                    query_vector=(1.0, 0.0),
+                    embedding_space="test-space",
+                    metadata_filters={"topic": "b"},
+                )
+                result = snapshot.search_candidates(filtered, SearchChannel.VECTOR, None, 2)
+                self.assertEqual(
+                    [(c.document.path, c.rank) for c in result.candidates], [("b.md", 4)]
+                )
+                empty = replace(filtered, metadata_filters={"topic": "none"})
+                result = snapshot.search_candidates(empty, SearchChannel.VECTOR, None, 2)
+                self.assertEqual(result.candidates, ())
+                self.assertIsNone(result.next_cursor)
+
+    def test_vector_candidates_reject_corrupt_document_even_when_filtered(self) -> None:
+        document = doc("a.md", "body")
+        self.repository.replace_document(
+            document, [chunk(document.path, 0, "chunk")], [[1.0, 0.0]]
+        )
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE source_documents SET body=? WHERE path=?", ("tampered", document.path)
+            )
+        request = SearchRequest(
+            mode="vector",
+            query_vector=(1.0, 0.0),
+            embedding_space="test-space",
+            metadata_filters={"topic": "unrelated"},
+        )
+        with self.repository.read_snapshot() as snapshot:
+            with self.assertRaisesRegex(ValueError, "body_sha256"):
+                snapshot.search_candidates(request, SearchChannel.VECTOR, None, 2)
 
     def test_vector_pages_reuse_snapshot_results_without_leaking_mutations(self) -> None:
         for path, vector in (

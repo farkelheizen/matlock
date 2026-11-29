@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Avoid repeatedly loading and validating document bodies for each vector-search chunk.
 - Avoid repeatedly recomputing vector candidates across pages within a read snapshot.
 - Add authenticated `get_distinct_metadata_strings` for complete, bare-array enumeration of distinct string elements in array-valued metadata.
 - Fix `get_chunk` to accept the 64-character IDs returned by indexed search.
