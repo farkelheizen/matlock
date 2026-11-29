@@ -16,7 +16,8 @@ The five search tools (`metadata_search`, `full_text_search`, `vector_search`,
 `path_pattern` string. Null or omission disables the filter. For example,
 `metadata_search({"path_pattern": "projects/**/*.md"})` enumerates eligible
 indexed Markdown documents under `projects`, subject to normal pagination and
-visibility checks. See [path-pattern syntax and performance](matlock-vault.md#search-path-patterns).
+visibility checks. See the [MCP caller guide](../mcp-path-filtering.md) for
+examples and [path-pattern syntax and performance](matlock-vault.md#search-path-patterns).
 
 The authenticated `get_distinct_metadata_strings` tool accepts one required
 `field` metadata path and returns a bare JSON array of distinct direct string
