@@ -123,6 +123,32 @@ def test_simulated_mcp_demo() -> None:
     assert json.loads(lines[1]) == ["mcp-demo", "observatory"]
 
 
+def test_document_write_demos(tmp_path: Path) -> None:
+    guide = (ROOT / "docs" / "demos" / "document-writes.md").read_text()
+    commands = guide.split("```sh\n", 1)[1].split("\n```", 1)[0]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("MATLOCK_")}
+    env["TMPDIR"] = str(tmp_path)
+    result = subprocess.run(
+        ["sh", "-eu", "-c", commands],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+    )
+    payloads = [json.loads(line) for line in result.stdout.splitlines()]
+    assert payloads[2]["created"] is False
+    assert payloads[4]["created"] is False
+    assert payloads[5]["created"] is True
+    assert payloads[6]["count"] == 3
+    assert "operation failed" in result.stderr
+
+    simulation = subprocess.run(
+        [sys.executable, str(ROOT / "docs" / "demos" / "document_writes_mcp.py")],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+    )
+    lines = simulation.stdout.splitlines()
+    assert lines[2] == "conflict: re-read and review"
+    assert json.loads(lines[5])["reviewed"]["metadata"]["tag"] == "embedded"
+    assert json.loads(lines[7])["final"]["body"] == "---\nliteral body\n"
+
+
 def test_documented_remote_config_validates_without_network(tmp_path: Path) -> None:
     guide = (ROOT / "docs" / "deployment" / "mcp-google-oidc-cloudflare.md").read_text()
     config_text = guide.split("```toml\n", 1)[1].split("\n```", 1)[0]

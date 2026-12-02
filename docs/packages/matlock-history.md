@@ -13,6 +13,10 @@ Directories use mode `0700` and files mode `0600`. The store rejects unsafe
 paths, symlinks, non-private permissions, invalid records, and blob/hash
 mismatches.
 
+Document writes through the local CLI are recorded with source `cli`; MCP
+writes continue to use `mcp`. History queries can filter by either source.
+Old records remain readable, but older binaries may reject `cli` records.
+
 Retention is manual: `compact-prune` compacts closed daily logs and prunes
 eligible snapshots according to the configured age and per-path version
 floors. It leaves the active daily log untouched and supports `--dry-run`.

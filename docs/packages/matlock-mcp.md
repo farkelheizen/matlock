@@ -24,6 +24,28 @@ The authenticated `get_distinct_metadata_strings` tool accepts one required
 elements from array-valued metadata. Non-string elements are ignored; the tool
 does not expose pagination or an object envelope.
 
+## Document writes
+
+`put_document_metadata` requires `path`, `expected_version`, and exactly one
+of `metadata` (an object) or `metadata_yaml` (YAML text). It only updates
+existing documents. `put_document_body` requires `path` and `body`, accepts
+`expected_version` for updates (omit it for exclusive creation), and accepts
+`literal` (default false). Initial YAML frontmatter is extracted from the
+body and shallow-patched into metadata unless `literal` is true. Invalid
+apparent frontmatter is rejected. Embedded metadata can therefore change
+metadata even in a body write.
+
+Both tools return `path`, `version`, and `created`. Get the expected version
+from the same `get_document` response whose contents you reviewed; a conflict
+requires a fresh read and review. Omitted metadata keys remain, nested maps and
+arrays replace, and null is stored. Strict bounded parsing rejects duplicate
+or non-string keys, aliases and non-JSON values. Trusted merge hooks and
+normal authorization, snapshot policy and atomic publication apply. YAML
+frontmatter can be reserialized; body text and line endings are preserved.
+The published file may not be visible until indexing and required scans catch
+up. The tools are in the default tool set, but explicit `enabled_tools` lists
+must name them individually. See the [write demo](../demos/document-writes.md).
+
 The [simulation](../demos/local-mcp-simulation.md) bypasses authentication on
 purpose; use the [deployment guide](../deployment/mcp-google-oidc-cloudflare.md)
 for real access.

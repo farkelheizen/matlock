@@ -29,6 +29,7 @@ from matlock_history import HistoryQuery, HistoryStore
 from matlock_ingest import IngestError
 from matlock_mcp import run_server
 from matlock_models import JSONValue, SearchRequest
+from matlock_text import parse_metadata_text
 from matlock_vault import RestoreIndexError, VaultError
 
 from .config import AppConfig, ConfigurationError, load_config, parse_cli_overrides
@@ -90,11 +91,25 @@ def _parser() -> argparse.ArgumentParser:
     scan.add_argument("--limit", type=int)
     scan.add_argument("--dry-run", action="store_true")
 
+    metadata = commands.add_parser("put-document-metadata", help="patch document metadata")
+    metadata.add_argument("path")
+    metadata.add_argument("--expected-version", required=True)
+    metadata.add_argument("--format", choices=("yaml", "json"), required=True)
+    metadata.add_argument("--file", required=True, help="input file, or - for stdin")
+
+    body = commands.add_parser("put-document-body", help="create or replace a document body")
+    body.add_argument("path")
+    body_mode = body.add_mutually_exclusive_group(required=True)
+    body_mode.add_argument("--expected-version")
+    body_mode.add_argument("--create", action="store_true")
+    body.add_argument("--file", required=True, help="input file, or - for stdin")
+    body.add_argument("--literal", action="store_true")
+
     history = commands.add_parser("history", help="list local mutation and ingest history")
     history.add_argument("--path")
     history.add_argument("--from", dest="start_date", metavar="YYYY-MM-DD")
     history.add_argument("--to", dest="end_date", metavar="YYYY-MM-DD")
-    history.add_argument("--source", choices=("mcp", "ingest", "restore"))
+    history.add_argument("--source", choices=("mcp", "cli", "ingest", "restore"))
     history.add_argument(
         "--op",
         choices=("create", "update", "delete", "observed_write", "observed_delete", "restore"),
@@ -196,6 +211,26 @@ def _dispatch(args: argparse.Namespace, config: AppConfig) -> int:
             )
             _write_json(scan_report)
         return 0
+    if args.command in ("put-document-metadata", "put-document-body"):
+        _require_trusted_local(config)
+        limit = (
+            config.text.max_frontmatter_bytes
+            if args.command == "put-document-metadata"
+            else config.text.max_file_bytes
+        )
+        text = _read_input(args.file, limit)
+        with build_services(config, initialize_scan=config.scan.disclosure_enabled) as services:
+            if args.command == "put-document-metadata":
+                metadata = parse_metadata_text(text, args.format, config.text)
+                result = services.vault.put_document_metadata(
+                    args.path, args.expected_version, metadata=metadata, source="cli"
+                )
+            else:
+                result = services.vault.put_document_body(
+                    args.path, text, args.expected_version, args.literal, source="cli"
+                )
+        _write_json(result)
+        return 0
     if args.command == "history":
         _require_trusted_local(config)
         query = HistoryQuery(
@@ -262,6 +297,17 @@ def _dispatch(args: argparse.Namespace, config: AppConfig) -> int:
             run_server(services.mcp_server, config.mcp.transport)
         return 0
     raise ConfigurationError(f"unsupported command: {args.command}")
+
+
+def _read_input(path: str, limit: int) -> str:
+    if path == "-":
+        data = sys.stdin.buffer.read(limit + 1)
+    else:
+        with open(path, "rb") as stream:
+            data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("input exceeds its configured byte limit")
+    return data.decode("utf-8")
 
 
 def _initialize_index(

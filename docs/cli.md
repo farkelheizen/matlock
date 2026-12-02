@@ -22,23 +22,48 @@ overrides. Values use TOML syntax, including quotes for strings. See
 | `ingest --watch` | Watch and reconcile continuously; Ctrl-C stops the watcher. |
 | `search [QUERY]` | Search locally; defaults to `--mode fts`. |
 | `scan [--limit N] [--dry-run]` | Evaluate indexed content; dry-run does not persist scan results. |
+| `put-document-metadata PATH --expected-version HASH --format yaml\|json --file FILE` | Shallow-patch metadata of an existing document. |
+| `put-document-body PATH (--expected-version HASH \| --create) --file FILE [--literal]` | Replace a body or exclusively create a document. |
 | `history [--path PATH] [--from DATE] [--to DATE] [--source SOURCE] [--op OP]` | List local mutation and ingest events as JSON. |
 | `diff BEFORE_SHA256 AFTER_SHA256` | Show a text diff between two stored snapshots. |
 | `restore PATH SNAPSHOT_SHA256 --confirm` | Restore exact snapshot bytes and re-index the file. Confirmation is required. |
 | `compact-prune [--dry-run]` | Compact closed daily logs and prune snapshots outside configured retention floors; dry-run reports without changing history. |
 | `mcp` | Start the configured authenticated MCP server on its loopback origin. |
 
-`search`, `ingest`, `scan`, `history`, `diff`, `restore`, and `compact-prune`
+`search`, `ingest`, `scan`, both document-write commands, `history`, `diff`,
+`restore`, and `compact-prune`
 require explicit `auth.trusted_local = true`; `mcp` instead requires remote
 auth configuration and rejects trusted-local mode. Initialization is special:
 it can run before normal authentication configuration.
+
+For both writes, `--file -` reads UTF-8 from stdin. Metadata input must be an
+explicit YAML or JSON mapping; duplicate keys, aliases, non-string keys,
+non-JSON values and configured size/depth violations are rejected. The patch
+is top-level shallow: omitted keys remain, nested values are replaced, and
+null is stored rather than deleted. A configured trusted merge hook controls
+the final result.
+
+The body command normally extracts first-line YAML frontmatter as a metadata
+patch. Use `--literal` to preserve an initial `---` as body text; malformed
+apparent frontmatter otherwise fails. Body characters and line endings are
+preserved, while existing YAML frontmatter may be reserialized.
+
+Updates require the raw-file version returned by a reviewed MCP
+`get_document` response; use that response's `version`, not a later blind
+lookup. The CLI has no document-read command. Separately hashing a local file
+after review cannot prove that the hashed bytes are the ones reviewed if the
+file changes in between. On conflict, re-read and review before retrying.
+Writes return JSON with `path`, `version`, and `created`; indexing and
+optional scans can lag publication. See the [write demo](demos/document-writes.md).
 
 History output includes snapshot SHA-256 values for versions that were actually
 stored. Use those hashes with `diff` and `restore`; a content hash alone does
 not guarantee that its snapshot is still retained. Restore writes exact raw
 bytes and catches the index up before reporting success. If indexing fails
 after publication, the CLI reports a partial commit. History is local-only and
-is not exposed as an MCP tool. See the [snapshot recovery demo](demos/snapshot-recovery.md).
+is not exposed as an MCP tool. New CLI writes use source `cli`; older Matlock
+binaries may reject these newer history records. See the
+[snapshot recovery demo](demos/snapshot-recovery.md).
 
 Search options: `--mode metadata|fts|vector|semantic|hybrid`,
 repeatable `--metadata-filter KEY=TOML_VALUE` and

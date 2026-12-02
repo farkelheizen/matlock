@@ -2,7 +2,7 @@
 
 ## Trust boundaries
 
-- Local search, ingest, and scan require `auth.trusted_local = true`. This is a
+- Local search, ingest, scan, and document writes require `auth.trusted_local = true`. This is a
   trust decision for the local process, not authentication. MCP rejects that
   mode and requires configured Google authentication, user-role mappings, and
   ACL rules.
@@ -44,7 +44,7 @@ History and restore commands are local operator operations that require
 `auth.trusted_local = true`; trusted-local mode is not remote authentication.
 Restore is not exposed as an MCP tool. Capture is best-effort by default for
 ordinary operations; `history.snapshot_failure_policy = "fail_closed"` makes a
-failed required pre-image prevent an MCP update/delete. Ingest observation
+failed required pre-image prevent an MCP update/delete or CLI update. Ingest observation
 failures do not substitute for the existing ingest result. Retention runs only
 when an operator invokes `compact-prune`; compaction may coalesce repeated
 observation noise, while mutation, delete, restore, and required transition

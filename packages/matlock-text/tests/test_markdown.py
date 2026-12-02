@@ -6,7 +6,9 @@ from matlock_text import (
     InvalidMarkdown,
     TextConfig,
     TextTooLarge,
+    parse_body,
     parse_markdown,
+    parse_metadata_text,
     serialize_markdown,
 )
 
@@ -67,6 +69,35 @@ class MarkdownTests(unittest.TestCase):
             parse_markdown("notes.md", b"0123456789", config)
         with self.assertRaises(TextTooLarge):
             serialize_markdown({}, "body too long", config)
+
+    def test_metadata_input_formats_are_strict_and_bounded(self) -> None:
+        self.assertEqual(parse_metadata_text("date: 2026-01-02\nitems: [1, null]", "yaml"),
+                         {"date": "2026-01-02", "items": [1, None]})
+        self.assertEqual(parse_metadata_text('{"items":[1,null]}', "json"), {"items": [1, None]})
+        for value, format in (
+            ("a: 1\na: 2", "yaml"),
+            ("1: value", "yaml"),
+            ("a: &x 1\nb: *x", "yaml"),
+            ("[one]", "yaml"),
+            ('{"a":1,"a":2}', "json"),
+            ('{"a":NaN}', "json"),
+            ("a: 1", "json"),
+        ):
+            with self.subTest(value=value), self.assertRaises(InvalidMarkdown):
+                parse_metadata_text(value, format)
+        with self.assertRaises(TextTooLarge):
+            parse_metadata_text("abc: value", "yaml", TextConfig(max_frontmatter_bytes=4))
+        with self.assertRaises(InvalidMarkdown):
+            parse_metadata_text("a: {b: {c: 1}}", "yaml", TextConfig(max_depth=1))
+
+    def test_body_parser_preserves_body_and_rejects_bad_header(self) -> None:
+        self.assertEqual(parse_body("a.md", "\ufeffplain\r\n"), (None, "\ufeffplain\r\n"))
+        self.assertEqual(
+            parse_body("a.md", "---\r\nkey: value\r\n---\r\nbody\r\n"),
+            ({"key": "value"}, "body\r\n"),
+        )
+        with self.assertRaises(InvalidMarkdown):
+            parse_body("a.md", "---\nno closing delimiter")
 
 
 if __name__ == "__main__":

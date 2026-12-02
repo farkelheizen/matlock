@@ -73,6 +73,11 @@ configurable and retains its existing default.
 | `[mcp]` | `enabled = false`; `base_url`, `google_client_id`, `allowed_emails`, `allowed_redirect_uris`, `state_dir`, `enabled_tools`, `rate_limit_per_minute`, `max_argument_bytes`, and `name`. |
 | `[mcp.transport]` | `host = "127.0.0.1"`, `port = 8081`, `path = "/mcp"`, `max_request_bytes = 8388608`. Host must be a loopback IP. |
 
+The default MCP tool set includes `put_document_metadata` and
+`put_document_body`. Explicit `enabled_tools` lists do not gain additional
+tools automatically; include either name deliberately and configure suitable
+ACLs before exposing writes. See the [MCP tool reference](packages/matlock-mcp.md#document-writes).
+
 `scan.enabled` is parsed, but is not consulted when dispatching `matlock scan`
 or enabling disclosure in the current implementation. The command runs a scan;
 `scan.disclosure_enabled` independently controls vault disclosure enforcement.

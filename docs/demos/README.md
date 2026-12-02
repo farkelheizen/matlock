@@ -9,6 +9,7 @@ workspace first as described in the [quickstart](../quickstart.md).
 | [Offline quickstart](../quickstart.md) | Local user: initialize, ingest, and find a note. | Installed dependencies; no runtime network or credentials. |
 | [Freshness and search](freshness-and-search.md) | Local user: observe stale content hidden and restored after re-ingest. | Completed quickstart. |
 | [Snapshot recovery](snapshot-recovery.md) | Local operator: list stored versions, diff, restore exact bytes, and verify index catch-up. | Installed dependencies; uses a copied fictional vault with no credentials. |
+| [Document writes](document-writes.md) | Local user and developer: version-checked metadata and body writes over CLI and simulated MCP. | Installed dependencies; copied or temporary fictional vault, no credentials. |
 | [Search modes](search-modes.md) | Local user: compare FTS and metadata filters. | Completed quickstart; optional vector modes are separate. |
 | [Local MCP simulation](local-mcp-simulation.md) | Developer: inspect an in-process tool call and result. | Installed dependencies; simulated principal, no service. |
 | [Semantic search](semantic-search.md) | Developer: try optional model-backed search. | Embedding extra and model/tokenizer download or pre-existing caches. |

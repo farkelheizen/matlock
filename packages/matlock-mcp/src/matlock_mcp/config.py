@@ -18,6 +18,8 @@ ALL_TOOLS = frozenset(
         "get_chunk",
         "get_document",
         "put_document",
+        "put_document_metadata",
+        "put_document_body",
         "delete_document",
     }
 )
@@ -30,6 +32,8 @@ DEFAULT_TOOLS = frozenset(
         "get_chunk",
         "get_document",
         "put_document",
+        "put_document_metadata",
+        "put_document_body",
         "delete_document",
     }
 )

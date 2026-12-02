@@ -164,6 +164,18 @@ class HistoryStoreTests(unittest.TestCase):
         self.assertEqual(report["closed_logs"], 0)
         self.assertEqual(log_path.read_bytes(), original_log)
 
+    def test_compaction_preserves_cli_mutations_and_filters(self) -> None:
+        now = datetime.now(UTC).replace(microsecond=0)
+        day = now.date() - timedelta(days=1)
+        timestamp = datetime(day.year, day.month, day.day, 9, tzinfo=UTC)
+        self.store.record_event(_event(timestamp, source="mcp", op="update"))
+        self.store.record_event(_event(timestamp + timedelta(minutes=1), source="cli", op="update"))
+        self.store.compact_and_prune(min_snapshot_age_days=14, min_versions_per_path=5, now=now)
+        self.assertEqual([event.source for event in self.store.iter_history()], ["mcp", "cli"])
+        self.assertEqual(
+            [event.source for event in self.store.iter_history(HistoryQuery(source="cli"))], ["cli"]
+        )
+
     def test_expired_restore_blob_is_pruned_without_losing_provenance(self) -> None:
         now = datetime.now(UTC).replace(microsecond=0)
         old_time = now - timedelta(days=20)

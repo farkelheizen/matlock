@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add version-checked metadata and body writes as MCP tools and trusted-local CLI commands.
+- Attribute new CLI mutations to the `cli` history source; older binaries may not read those records.
+
 ## 3.1.0 (pending release)
 
 - Add case-sensitive path-pattern filters to MCP and CLI searches.

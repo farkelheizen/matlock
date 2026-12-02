@@ -17,7 +17,7 @@ from .errors import (
     TokenLimitError,
 )
 from .fingerprint import processing_fingerprint
-from .markdown import parse_markdown, serialize_markdown
+from .markdown import parse_body, parse_markdown, parse_metadata_text, serialize_markdown
 from .tokenizer import KeywordTokenizer, Tokenizer
 
 __all__ = [
@@ -38,7 +38,9 @@ __all__ = [
     "chunk_markdown",
     "create_embedder",
     "embed_query",
+    "parse_body",
     "parse_markdown",
+    "parse_metadata_text",
     "processing_fingerprint",
     "serialize_markdown",
 ]
