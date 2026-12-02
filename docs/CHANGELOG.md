@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.2.0 (pending release)
+
 - Add version-checked metadata and body writes as MCP tools and trusted-local CLI commands.
 - Attribute new CLI mutations to the `cli` history source; older binaries may not read those records.
 
