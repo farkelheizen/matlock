@@ -7,7 +7,7 @@ from typing import Literal
 
 from matlock_models import canonical_relative_path, canonical_sha256
 
-HistorySource = Literal["mcp", "ingest", "restore"]
+HistorySource = Literal["mcp", "cli", "ingest", "restore"]
 HistoryOperation = Literal[
     "create",
     "update",
@@ -84,7 +84,7 @@ class HistoryEvent:
 
     def __post_init__(self) -> None:
         _validate_timestamp(self.ts, "ts")
-        if self.source not in ("mcp", "ingest", "restore"):
+        if self.source not in ("mcp", "cli", "ingest", "restore"):
             raise ValueError("source is not supported")
         if self.op not in (
             "create",
@@ -99,6 +99,8 @@ class HistoryEvent:
             ("mcp", "create"),
             ("mcp", "update"),
             ("mcp", "delete"),
+            ("cli", "create"),
+            ("cli", "update"),
             ("ingest", "observed_write"),
             ("ingest", "observed_delete"),
             ("restore", "restore"),
@@ -195,7 +197,7 @@ class HistoryQuery:
             and self.start_date > self.end_date
         ):
             raise ValueError("start_date must not be after end_date")
-        if self.source is not None and self.source not in ("mcp", "ingest", "restore"):
+        if self.source is not None and self.source not in ("mcp", "cli", "ingest", "restore"):
             raise ValueError("source is not supported")
         if self.op is not None and self.op not in (
             "create",

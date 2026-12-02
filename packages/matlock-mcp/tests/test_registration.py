@@ -31,6 +31,43 @@ def make_auth() -> AuthService:
 
 
 class MCPRegistrationTests(unittest.TestCase):
+    def test_write_tools_are_independently_enabled_and_propagate_principal(self) -> None:
+        auth = make_auth()
+        vault = Mock()
+        vault.auth_service = auth
+        vault.trusted_local = False
+        version = sha256(b"version").hexdigest()
+        vault.put_document_metadata.return_value = WriteResult("note.md", version, False)
+        vault.put_document_body.return_value = WriteResult("note.md", version, False)
+        principal = Principal("alice@example.test", "https://accounts.google.com", frozenset())
+
+        async def exercise(name: str, arguments: dict[str, object]) -> None:
+            server = FastMCP("write-test", tasks=False)
+            register_tools(server, vault, ToolSelection(frozenset({name})), auth)
+            async with Client(server) as client:
+                self.assertEqual({tool.name for tool in await client.list_tools()}, {name})
+                result = await client.call_tool(name, arguments)
+                self.assertEqual(result.structured_content, {
+                    "path": "note.md", "version": version, "created": False,
+                })
+
+        token = current_principal.set(principal)
+        try:
+            asyncio.run(exercise("put_document_metadata", {
+                "path": "note.md", "expected_version": version, "metadata_yaml": "a: 1",
+            }))
+            asyncio.run(exercise("put_document_body", {
+                "path": "note.md", "body": "---\ntext", "literal": True,
+            }))
+        finally:
+            current_principal.reset(token)
+        vault.put_document_metadata.assert_called_once_with(
+            "note.md", version, None, "a: 1", principal
+        )
+        vault.put_document_body.assert_called_once_with(
+            "note.md", "---\ntext", None, True, principal
+        )
+
     def test_mcp_call_authenticates_before_vault_invocation(self) -> None:
         auth = make_auth()
         vault = Mock()

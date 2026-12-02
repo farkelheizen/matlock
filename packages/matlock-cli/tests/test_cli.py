@@ -59,6 +59,54 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), "")
         load_config.assert_not_called()
 
+    def test_document_write_commands_use_versions_and_cli_history(self) -> None:
+        database = self.base / "index.sqlite3"
+        repository = initialize_repository(DatabaseConfig(database, "write-vault"))
+        repository.close()
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "write-vault"\n'
+            '[database]\npath = "index.sqlite3"\n'
+            "[auth]\ntrusted_local = true\n"
+        )
+        note = self.vault / "note.md"
+        note.write_bytes(b"---\na: 1\n---\noriginal\r\n")
+        self.assertEqual(self.invoke("ingest", "--once")[0], 0)
+        original = hashlib.sha256(note.read_bytes()).hexdigest()
+        metadata = self.base / "metadata.json"
+        metadata.write_text('{"a":2,"nullable":null}')
+        result, output, error = self.invoke(
+            "put-document-metadata", "note.md", "--expected-version", original,
+            "--format", "json", "--file", str(metadata),
+        )
+        self.assertEqual(result, 0, error)
+        updated = json.loads(output)
+        self.assertFalse(updated["created"])
+        self.assertTrue(note.read_bytes().endswith(b"original\r\n"))
+        result, _, _ = self.invoke(
+            "put-document-metadata", "note.md", "--expected-version", original,
+            "--format", "json", "--file", str(metadata),
+        )
+        self.assertNotEqual(result, 0)
+        result, output, error = self.invoke("history", "--source", "cli")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["events"][0]["before_sha256"], original)
+        body = self.base / "body.md"
+        body.write_bytes(b"---\r\nliteral\r\n")
+        result, output, error = self.invoke(
+            "put-document-body", "new.md", "--create", "--literal", "--file", str(body)
+        )
+        self.assertEqual(result, 0, error)
+        self.assertTrue(json.loads(output)["created"])
+        self.assertTrue((self.vault / "new.md").read_bytes().endswith(body.read_bytes()))
+
+    def test_document_write_requires_trusted_local_before_reading_input(self) -> None:
+        self.write_config('[vault]\nroot = "vault"\n')
+        result, _, error = self.invoke(
+            "put-document-body", "new.md", "--create", "--file", str(self.base / "missing")
+        )
+        self.assertEqual(result, 2)
+        self.assertIn("trusted_local", error)
+
     def test_init_creates_parent_and_stores_generated_vault_id_without_auth_config(self) -> None:
         database = self.base / ".matlock" / "index.sqlite3"
         self.write_config('[vault]\nroot = "vault"\n[database]\npath = ".matlock/index.sqlite3"\n')

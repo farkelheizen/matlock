@@ -260,6 +260,30 @@ def register_tools(
             )
         )
 
+    def put_document_metadata(
+        path: str,
+        expected_version: str,
+        metadata: dict[str, Any] | None = None,
+        metadata_yaml: str | None = None,
+    ) -> dict[str, object]:
+        """Patch metadata using an object or YAML; updates require a reviewed version."""
+        return _write_result(
+            vault.put_document_metadata(
+                path, expected_version, metadata, metadata_yaml, require_principal()
+            )
+        )
+
+    def put_document_body(
+        path: str,
+        body: str,
+        expected_version: str | None = None,
+        literal: bool = False,
+    ) -> dict[str, object]:
+        """Write a body, extracting initial frontmatter unless literal is true."""
+        return _write_result(
+            vault.put_document_body(path, body, expected_version, literal, require_principal())
+        )
+
     def delete_document(path: str, expected_version: str) -> dict[str, bool]:
         """Delete an authorized current Markdown document."""
         vault.delete_document(path, expected_version, require_principal())
@@ -278,6 +302,8 @@ def register_tools(
             get_chunk,
             get_document,
             put_document,
+            put_document_metadata,
+            put_document_body,
             delete_document,
         )
     }

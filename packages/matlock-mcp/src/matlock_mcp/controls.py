@@ -39,7 +39,9 @@ from .errors import HookDenied, MCPCallRejected
 current_principal: ContextVar[Principal | None] = ContextVar("matlock_mcp_principal", default=None)
 
 _LOG_PREFIXES = ("fastmcp", "mcp", "httpx", "httpcore", "uvicorn")
-_MUTATING_TOOLS = frozenset({"put_document", "delete_document"})
+_MUTATING_TOOLS = frozenset(
+    {"put_document", "put_document_metadata", "put_document_body", "delete_document"}
+)
 
 
 class PreCallHook(Protocol):

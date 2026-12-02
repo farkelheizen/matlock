@@ -111,6 +111,55 @@ def _parse_frontmatter(yaml_text: str, config: TextConfig) -> JSONObject:
         raise InvalidMarkdown("frontmatter contains a non-JSON value") from exc
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def parse_metadata_text(
+    text: str, format: str, config: TextConfig | None = None
+) -> JSONObject:
+    config = _DEFAULT_TEXT_CONFIG if config is None else config
+    if not isinstance(text, str):
+        raise InvalidMarkdown("metadata must be text")
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise InvalidMarkdown("metadata contains invalid Unicode") from exc
+    if size > config.max_frontmatter_bytes:
+        raise TextTooLarge("metadata input exceeds its configured limit")
+    if format == "yaml":
+        metadata = _parse_frontmatter(text, config)
+    elif format == "json":
+        try:
+            value = json.loads(text, object_pairs_hook=_unique_json_object)
+            metadata = json_object_copy(value, max_depth=config.max_depth)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise InvalidMarkdown("metadata is invalid or ambiguous JSON") from exc
+    else:
+        raise InvalidMarkdown("metadata format must be yaml or json")
+    return _validate_bounds(metadata, "", config)[0]
+
+
+def parse_body(
+    path: str, body: str, config: TextConfig | None = None
+) -> tuple[JSONObject | None, str]:
+    if not isinstance(body, str):
+        raise InvalidMarkdown("document body must be text")
+    lines = body.removeprefix("\ufeff").splitlines(keepends=True)
+    if not lines or _OPENING_DELIMITER.fullmatch(_line_content(lines[0])) is None:
+        return None, body
+    try:
+        parsed = parse_markdown(path, body.encode("utf-8"), config)
+    except UnicodeEncodeError as exc:
+        raise InvalidMarkdown("document body contains invalid Unicode") from exc
+    return parsed.frontmatter, parsed.body
+
+
 def _validate_bounds(
     metadata: object, body: object, config: TextConfig
 ) -> tuple[JSONObject, str]:

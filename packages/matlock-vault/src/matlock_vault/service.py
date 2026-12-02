@@ -46,7 +46,9 @@ from matlock_text import (
     TextConfig,
     TextError,
     embed_query,
+    parse_body,
     parse_markdown,
+    parse_metadata_text,
     serialize_markdown,
 )
 
@@ -248,6 +250,7 @@ class VaultService:
         before_sha256: str | None,
         after_sha256: str | None,
         snapshot_sha256: str | None,
+        source: Literal["mcp", "cli"] = "mcp",
         snapshot_failed: bool = False,
         status: Literal["ok", "partial_commit", "error", "skipped"] = "ok",
         error_code: str | None = None,
@@ -257,7 +260,7 @@ class VaultService:
         self._append_history_event(
             HistoryEvent(
                 ts=datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z"),
-                source="mcp",
+                source=source,
                 op=op,
                 path=path,
                 principal=self._history_principal(principal),
@@ -910,7 +913,11 @@ class VaultService:
         body: str | None = None,
         expected_version: str | None = None,
         principal: Principal | None = None,
+        *,
+        source: Literal["mcp", "cli"] = "mcp",
     ) -> WriteResult:
+        if source not in ("mcp", "cli"):
+            raise InvalidInput("unsupported mutation source")
         self._validate_principal(principal)
         _validate_input_path(path)
         if metadata is None and body is None:
@@ -1017,8 +1024,54 @@ class VaultService:
             after_sha256=committed.raw_sha256,
             snapshot_sha256=snapshot_sha256,
             snapshot_failed=snapshot_failed,
+            source=source,
         )
         return WriteResult(path, committed.raw_sha256, created)
+
+    def put_document_metadata(
+        self,
+        path: str,
+        expected_version: str,
+        metadata: Mapping[str, object] | None = None,
+        metadata_yaml: str | None = None,
+        principal: Principal | None = None,
+        *,
+        source: Literal["mcp", "cli"] = "mcp",
+    ) -> WriteResult:
+        if (metadata is None) == (metadata_yaml is None):
+            raise InvalidInput("provide exactly one of metadata or metadata_yaml")
+        if expected_version is None:
+            raise InvalidInput("metadata updates require an expected version")
+        if metadata_yaml is not None:
+            try:
+                metadata = parse_metadata_text(metadata_yaml, "yaml", self.text_config)
+            except TextError as exc:
+                raise InvalidInput(str(exc)) from exc
+        return self.put_document(path, metadata, None, expected_version, principal, source=source)
+
+    def put_document_body(
+        self,
+        path: str,
+        body: str,
+        expected_version: str | None = None,
+        literal: bool = False,
+        principal: Principal | None = None,
+        *,
+        source: Literal["mcp", "cli"] = "mcp",
+    ) -> WriteResult:
+        if not isinstance(literal, bool):
+            raise InvalidInput("literal must be a bool")
+        if not isinstance(body, str):
+            raise InvalidInput("document body must be text")
+        try:
+            metadata, next_body = (None, body) if literal else parse_body(
+                path, body, self.text_config
+            )
+        except TextError as exc:
+            raise InvalidInput(str(exc)) from exc
+        return self.put_document(
+            path, metadata, next_body, expected_version, principal, source=source
+        )
 
     def delete_document(
         self,

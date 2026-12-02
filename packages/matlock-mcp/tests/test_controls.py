@@ -91,6 +91,47 @@ def context(arguments: dict[str, Any] | None = None) -> MiddlewareContext[CallTo
 
 
 class MCPControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_write_tools_run_hooks_and_survive_event_failure_after_success(self) -> None:
+        for name in ("put_document_metadata", "put_document_body"):
+            server = FastMCP("write-control-test", tasks=False)
+
+            def write(path: str) -> dict[str, str]:
+                return {"path": path}
+
+            server.tool(write, name=name, task=False)
+            observations: list[tuple[str, str, str]] = []
+
+            def hook(
+                tool: str, arguments: dict[str, Any], email: str, principal: Principal,
+                *, seen: list[tuple[str, str, str]] = observations,
+            ) -> dict[str, Any]:
+                seen.append((tool, email, principal.user_name))
+                return {**arguments, "path": "rewritten.md"}
+
+            events = AccessEvents(io.StringIO())
+            controls = CallControls(
+                server, auth_service(), config(), RollingLimiter(10), (hook,), events
+            )
+            request = MiddlewareContext(
+                message=CallToolRequestParams(name=name, arguments={"path": "original.md"}),
+                method="tools/call",
+            )
+
+            async def call_next(received: MiddlewareContext[CallToolRequestParams]) -> ToolResult:
+                self.assertEqual(received.message.arguments, {"path": "rewritten.md"})
+                self.assertEqual(current_principal.get().user_name, "alice@example.test")
+                return ToolResult(content=[])
+
+            with (
+                patch("matlock_mcp.controls.get_access_token",
+                      return_value=access_token("alice@example.test")),
+                patch.object(AccessEvents, "emit", side_effect=OSError("event unavailable")),
+                self.assertLogs("matlock_mcp.controls", level=logging.CRITICAL),
+            ):
+                result = await controls.on_call_tool(request, call_next)
+            self.assertIsInstance(result, ToolResult)
+            self.assertEqual(observations, [(name, "alice@example.test", "alice@example.test")])
+
     async def test_hooks_run_in_order_revalidate_and_use_request_principal(self) -> None:
         selected = config()
         auth = auth_service()

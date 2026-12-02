@@ -18,7 +18,7 @@ from matlock_auth import (
 )
 from matlock_db import DatabaseConfig, initialize_repository
 from matlock_db.repository import SQLiteReadSnapshot
-from matlock_fs import VaultFS
+from matlock_fs import ConcurrentModification, VaultFS
 from matlock_history import HistoryIntegrityError, HistoryStore
 from matlock_models import (
     Action,
@@ -44,6 +44,7 @@ from matlock_vault import (
     DocumentNotFound,
     FreshnessBudget,
     InvalidCursor,
+    InvalidInput,
     MetadataMergeHook,
     PartialCommitError,
     ReadSanitizeHook,
@@ -693,6 +694,98 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(events[2].after_sha256, created.version)
             self.assertIsNone(events[2].snapshot_sha256)
 
+    def test_write_adapters_preserve_body_merge_metadata_and_record_cli_source(self) -> None:
+        with HistoryStore(Path(self.temp.name) / "history") as history:
+            service = self.make_service(history_store=history)
+            original, _, raw = self.add_document(
+                "note.md", "old\r\n", {"keep": True, "nested": {"old": 1}}
+            )
+            updated = service.put_document_metadata(
+                "note.md", original.raw_sha256,
+                metadata_yaml="nested: {new: 2}\nnullable: null\n", source="cli",
+            )
+            parsed = parse_markdown("note.md", (self.root / "note.md").read_bytes())
+            self.assertEqual(parsed.body, "old\r\n")
+            self.assertEqual(parsed.frontmatter, {
+                "keep": True, "nested": {"new": 2}, "nullable": None,
+            })
+            event = list(history.iter_history())[-1]
+            self.assertEqual(event.source, "cli")
+            assert event.snapshot_sha256 is not None
+            self.assertEqual(history.read_snapshot(event.snapshot_sha256), raw)
+            with self.assertRaises(VersionConflict):
+                service.put_document_body("note.md", "stale", original.raw_sha256)
+            with self.assertRaises(VersionConflict):
+                service.put_document_body("note.md", "not indexed", updated.version)
+
+            created = service.put_document_body(
+                "new.md", "---\r\nproject: demo\r\n---\r\nbody\r\n", source="cli"
+            )
+            self.assertTrue(created.created)
+            parsed = parse_markdown("new.md", (self.root / "new.md").read_bytes())
+            self.assertEqual(parsed.frontmatter, {"project": "demo"})
+            self.assertEqual(parsed.body, "body\r\n")
+            service.put_document_body("literal.md", "---\r\nliteral\r\n", literal=True)
+            parsed = parse_markdown("literal.md", (self.root / "literal.md").read_bytes())
+            self.assertEqual(parsed.body, "---\r\nliteral\r\n")
+
+    def test_write_adapters_reject_invalid_inputs_without_writes(self) -> None:
+        document, _, original = self.add_document("note.md", "body", {"a": 1})
+        for kwargs in (
+            {},
+            {"metadata": {}, "metadata_yaml": "a: 1"},
+            {"metadata_yaml": "a: 1\na: 2"},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(InvalidInput):
+                self.service.put_document_metadata("note.md", document.raw_sha256, **kwargs)
+        with self.assertRaises(InvalidInput):
+            self.service.put_document_body("note.md", "---\nbad", document.raw_sha256)
+        with self.assertRaises(VersionConflict):
+            self.service.put_document_body("note.md", "blind update")
+        with self.assertRaises(VersionConflict):
+            self.service.put_document_metadata("missing.md", document.raw_sha256, metadata={})
+        self.assertEqual((self.root / "note.md").read_bytes(), original)
+        self.assertFalse((self.root / "missing.md").exists())
+
+    def test_body_without_frontmatter_preserves_metadata_and_exact_text(self) -> None:
+        document, _, _ = self.add_document("note.md", "old", {"keep": "yes"})
+        self.service.put_document_body(
+            "note.md", "\ufeffnew\r\nline\n", document.raw_sha256
+        )
+        parsed = parse_markdown("note.md", (self.root / "note.md").read_bytes())
+        self.assertEqual(parsed.frontmatter, {"keep": "yes"})
+        self.assertEqual(parsed.body, "\ufeffnew\r\nline\n")
+
+    def test_write_adapters_enforce_denial_races_and_snapshot_policy(self) -> None:
+        document, _, original = self.add_document("note.md", "old", {"project": "private"})
+        auth = AuthService(
+            OIDCVerifier(OIDCConfig(issuer="https://accounts.google.com", audience="demo")),
+            PrincipalResolver({}),
+            (ACLRule("*", frozenset({Action.WRITE}), RuleEffect.DENY),),
+        )
+        principal = Principal("writer@example.test", "https://accounts.google.com")
+        with self.assertRaises(AccessDenied):
+            self.make_service(auth_service=auth).put_document_body(
+                "note.md", "new", document.raw_sha256, principal=principal
+            )
+        with patch.object(
+            self.filesystem, "write_file_atomic", side_effect=ConcurrentModification("race")
+        ), self.assertRaises(VersionConflict):
+            self.service.put_document_metadata(
+                "note.md", document.raw_sha256, metadata={"project": "new"}
+            )
+        with HistoryStore(Path(self.temp.name) / "history") as history:
+            service = self.make_service(
+                history_store=history, snapshot_failure_policy="fail_closed"
+            )
+            with patch.object(history, "put_snapshot", side_effect=HistoryIntegrityError("failed")):
+                with self.assertRaises(VaultError):
+                    service.put_document_body(
+                        "note.md", "new", document.raw_sha256, source="cli"
+                    )
+            self.assertEqual(list(history.iter_history()), [])
+        self.assertEqual((self.root / "note.md").read_bytes(), original)
+
     def test_snapshot_failure_policy_is_best_effort_or_fails_before_mutation(self) -> None:
         with HistoryStore(Path(self.temp.name) / ".matlock" / "history") as history:
             document, _, original_bytes = self.add_document("notes/policy.md", "old", {})
@@ -860,10 +953,10 @@ class VaultTests(unittest.TestCase):
             auth_service=auth,
             metadata_merge_hook=merge_hook,
         )
-        service.put_document(
+        service.put_document_metadata(
             document.path,
+            document.raw_sha256,
             metadata={"title": "updated"},
-            expected_version=document.raw_sha256,
             principal=principal,
         )
 
