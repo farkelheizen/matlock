@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-history"
-version = "3.2.0"
+version = "3.3.0"
 description = "Private snapshot and append-only history storage for Matlock 3"
 requires-python = ">=3.11"
-dependencies = ["matlock-models==3.2.0"]
+dependencies = ["matlock-models==3.3.0"]
 
 [tool.uv.sources]
 matlock-models = { workspace = true }

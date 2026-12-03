@@ -22,6 +22,7 @@
 ## Implementation and verification
 
 - Preserve unrelated work and make focused changes. Maintain released documentation in `docs/` when behavior changes, and update `docs/CHANGELOG.md` under Unreleased for notable changes.
+- When adding, removing, or changing MCP tools, update `docs/packages/matlock-mcp-tools.md` to reflect the registered tools, signatures, descriptions, annotations, defaults, result shapes, availability, and relevant semantics.
 - Preserve security and privacy boundaries, particularly authentication, authorization, filesystem access, and private content. Fail closed and test changes to those boundaries.
 - Run focused tests and checks appropriate to each change; broaden validation when warranted. Report checks that could not be run.
 - During autonomous work, create focused commits at coherent, verified milestones. Do not include unrelated or local-only changes.

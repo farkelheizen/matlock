@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from fastmcp.tools.tool import ToolResult
@@ -21,7 +21,8 @@ from matlock_vault import (
     VaultService,
     WriteResult,
 )
-from mcp.types import TextContent
+from mcp.types import TextContent, ToolAnnotations
+from pydantic import Field
 
 from .config import ALL_TOOLS, ToolSelection
 from .controls import require_principal
@@ -88,6 +89,186 @@ def _search_request(build: Callable[[], SearchRequest]) -> SearchRequest:
         raise InvalidInput(str(exc)) from exc
 
 
+_SearchMetadataFilters = Annotated[
+    dict[str, Any] | None,
+    Field(
+        description=(
+            "Optional equality filters on effective document metadata, "
+            "including virtual metadata. Keys are dotted paths; all entries "
+            "must match. Arrays match as whole values, not by membership. "
+            'Example: {"project.name":"alpha"}.'
+        )
+    ),
+]
+_SearchAttributeFilters = Annotated[
+    dict[str, Any] | None,
+    Field(
+        description=(
+            "Optional equality filters on server-allowlisted attributes. Keys "
+            "start with `document.` or `chunk.`, for example `document.reviewed`; "
+            "all entries must match. Chunk filters cannot match document-only "
+            "metadata results."
+        )
+    ),
+]
+_SearchLimit = Annotated[int, Field(description="Page size from 1 to 100; default 20.")]
+_SearchCursor = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Opaque `next_cursor` from a previous page. Reuse the same tool, "
+            "query, filters, path pattern, limit and caller; otherwise start a "
+            "new search."
+        )
+    ),
+]
+_PathPattern = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Optional case-sensitive canonical vault-relative path pattern, at "
+            "most 4096 characters, using `/`. `*` matches within a segment; a "
+            "whole `**` segment matches zero or more segments; `[*]` is a "
+            "literal `*`. Example: `projects/**/*.md`. Omit or use null for no "
+            "path filter."
+        )
+    ),
+]
+_MetadataField = Annotated[
+    str,
+    Field(
+        description=(
+            "Dotted metadata path of identifiers, at most 128 characters, for "
+            "example `project.name`."
+        )
+    ),
+]
+_DocumentPath = Annotated[
+    str,
+    Field(
+        description=(
+            "Canonical vault-relative Markdown path using `/`, for example "
+            "`projects/notes.md`."
+        )
+    ),
+]
+_ReviewedVersion = Annotated[
+    str,
+    Field(
+        description=(
+            "Raw-file SHA-256 version from the `get_document` response whose "
+            "contents were reviewed. On conflict, read and review again."
+        )
+    ),
+]
+_CreateOrUpdateVersion = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Raw-file SHA-256 version from the `get_document` response whose "
+            "contents were reviewed. On conflict, read and review again. "
+            "Required for updates; omit for exclusive creation."
+        )
+    ),
+]
+_KeywordQuery = Annotated[
+    str,
+    Field(
+        description="Nonempty phrase to match as literal full text, not an FTS query expression."
+    ),
+]
+_QueryVector = Annotated[
+    list[float],
+    Field(
+        description="Nonempty, finite, nonzero numeric vector matching the index dimensions."
+    ),
+]
+_EmbeddingSpace = Annotated[
+    str,
+    Field(description="Embedding-space identifier matching the index."),
+]
+_SemanticQuery = Annotated[str, Field(description="Text to embed for semantic search.")]
+_HybridQuery = Annotated[
+    str,
+    Field(
+        description=(
+            "Nonempty text used as a literal full-text phrase and as the semantic query."
+        )
+    ),
+]
+_DistinctLimit = Annotated[int, Field(description="Page size from 1 to 100; default 10.")]
+_DistinctCursor = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Opaque `next_cursor` from a previous page; reuse the same field, "
+            "limit and caller."
+        )
+    ),
+]
+_ChunkId = Annotated[
+    str,
+    Field(description="Chunk identifier: 24 or 64 lowercase hexadecimal characters."),
+]
+_PutDocumentMetadata = Annotated[
+    dict[str, Any] | None,
+    Field(
+        description=(
+            "JSON object to merge into frontmatter metadata; not YAML or JSON "
+            "text. Omission preserves metadata on update. Default merge is "
+            "top-level shallow replacement; a trusted server hook may change it."
+        )
+    ),
+]
+_PutDocumentBody = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Markdown body. An empty body is valid; creation requires body. "
+            "Omission preserves body on update. Initial frontmatter-looking "
+            "text remains body and is not extracted into metadata."
+        )
+    ),
+]
+_MetadataPatch = Annotated[
+    dict[str, Any] | None,
+    Field(
+        description=(
+            "JSON object patch, mutually exclusive with `metadata_yaml`. By "
+            "default, top-level keys replace existing values; nested values "
+            "replace and null is stored. A trusted server hook may change the merge."
+        )
+    ),
+]
+_MetadataYamlPatch = Annotated[
+    str | None,
+    Field(
+        description=(
+            "YAML mapping text for the same metadata patch, mutually exclusive "
+            "with `metadata`; strict parsing applies."
+        )
+    ),
+]
+_BodyInput = Annotated[
+    str,
+    Field(
+        description=(
+            "Body to write; initial YAML frontmatter is extracted unless "
+            "`literal` is true. An empty body is valid."
+        )
+    ),
+]
+_LiteralBody = Annotated[
+    bool,
+    Field(
+        description=(
+            "If true, preserve initial frontmatter-looking text as body rather "
+            "than extracting metadata; default false."
+        )
+    ),
+]
+
+
 def register_tools(
     server: FastMCP,
     vault: VaultService,
@@ -105,13 +286,18 @@ def register_tools(
         raise ValueError(f"unknown tools: {', '.join(sorted(selected - ALL_TOOLS))}")
 
     def metadata_search(
-        metadata_filters: dict[str, Any] | None = None,
-        attribute_filters: dict[str, Any] | None = None,
-        limit: int = 20,
-        cursor: str | None = None,
-        path_pattern: str | None = None,
+        metadata_filters: _SearchMetadataFilters = None,
+        attribute_filters: _SearchAttributeFilters = None,
+        limit: _SearchLimit = 20,
+        cursor: _SearchCursor = None,
+        path_pattern: _PathPattern = None,
     ) -> dict[str, object]:
-        """Find documents using metadata filters or allowlisted document./chunk. attributes."""
+        (
+            "Find authorized, current documents by metadata, attributes and/or path."
+            " Filters are optional. "
+            "Returns a page with `results`, `total_count`, `next_cursor` and `truncated`; "
+            "document hits have null `chunk_id` and `content`."
+        )
         request = _search_request(
             lambda: SearchRequest(
                 mode="metadata",
@@ -125,14 +311,17 @@ def register_tools(
         return _search_result(vault.search(request, require_principal()))
 
     def full_text_search(
-        keyword_query: str,
-        metadata_filters: dict[str, Any] | None = None,
-        attribute_filters: dict[str, Any] | None = None,
-        limit: int = 20,
-        cursor: str | None = None,
-        path_pattern: str | None = None,
+        keyword_query: _KeywordQuery,
+        metadata_filters: _SearchMetadataFilters = None,
+        attribute_filters: _SearchAttributeFilters = None,
+        limit: _SearchLimit = 20,
+        cursor: _SearchCursor = None,
+        path_pattern: _PathPattern = None,
     ) -> dict[str, object]:
-        """Find authorized chunks matching a full-text phrase."""
+        (
+            "Find authorized, current chunks matching a literal full-text phrase."
+            " Returns a page with `results`, `total_count`, `next_cursor` and `truncated`."
+        )
         request = _search_request(
             lambda: SearchRequest(
                 query=keyword_query,
@@ -147,15 +336,19 @@ def register_tools(
         return _search_result(vault.search(request, require_principal()))
 
     def vector_search(
-        vector: list[float],
-        embedding_space: str,
-        metadata_filters: dict[str, Any] | None = None,
-        attribute_filters: dict[str, Any] | None = None,
-        limit: int = 20,
-        cursor: str | None = None,
-        path_pattern: str | None = None,
+        vector: _QueryVector,
+        embedding_space: _EmbeddingSpace,
+        metadata_filters: _SearchMetadataFilters = None,
+        attribute_filters: _SearchAttributeFilters = None,
+        limit: _SearchLimit = 20,
+        cursor: _SearchCursor = None,
+        path_pattern: _PathPattern = None,
     ) -> dict[str, object]:
-        """Find authorized chunks by a vector in the configured embedding space."""
+        (
+            "Find authorized, current chunks using a vector in the configured embedding space."
+            " Returns a page with `results`, `total_count`, `next_cursor` and `truncated`; "
+            "vector hits include `distance`."
+        )
         request = _search_request(
             lambda: SearchRequest(
                 mode="vector",
@@ -171,14 +364,18 @@ def register_tools(
         return _search_result(vault.search(request, require_principal()))
 
     def semantic_search(
-        semantic_query: str,
-        metadata_filters: dict[str, Any] | None = None,
-        attribute_filters: dict[str, Any] | None = None,
-        limit: int = 20,
-        cursor: str | None = None,
-        path_pattern: str | None = None,
+        semantic_query: _SemanticQuery,
+        metadata_filters: _SearchMetadataFilters = None,
+        attribute_filters: _SearchAttributeFilters = None,
+        limit: _SearchLimit = 20,
+        cursor: _SearchCursor = None,
+        path_pattern: _PathPattern = None,
     ) -> dict[str, object]:
-        """Find authorized chunks using the vault's configured query embedder."""
+        (
+            "Find authorized, current chunks by embedding query text "
+            "with the configured server-side embedder. "
+            "Returns a page with `results`, `total_count`, `next_cursor` and `truncated`."
+        )
         request = _search_request(
             lambda: SearchRequest(
                 query=semantic_query,
@@ -193,14 +390,19 @@ def register_tools(
         return _search_result(vault.search(request, require_principal()))
 
     def hybrid_knowledge_search(
-        query: str,
-        metadata_filters: dict[str, Any] | None = None,
-        attribute_filters: dict[str, Any] | None = None,
-        limit: int = 20,
-        cursor: str | None = None,
-        path_pattern: str | None = None,
+        query: _HybridQuery,
+        metadata_filters: _SearchMetadataFilters = None,
+        attribute_filters: _SearchAttributeFilters = None,
+        limit: _SearchLimit = 20,
+        cursor: _SearchCursor = None,
+        path_pattern: _PathPattern = None,
     ) -> dict[str, object]:
-        """Combine authorized full-text and semantic results with reciprocal-rank fusion."""
+        (
+            "Find authorized, current chunks by combining literal full-text "
+            "and semantic search with reciprocal-rank fusion. "
+            "Requires a configured query embedder. "
+            "Returns a page with `results`, `total_count`, `next_cursor` and `truncated`."
+        )
         request = _search_request(
             lambda: SearchRequest(
                 query=query,
@@ -215,11 +417,15 @@ def register_tools(
         return _search_result(vault.search(request, require_principal()))
 
     def get_distinct_metadata(
-        field: str,
-        limit: int = 10,
-        cursor: str | None = None,
+        field: _MetadataField,
+        limit: _DistinctLimit = 10,
+        cursor: _DistinctCursor = None,
     ) -> dict[str, object]:
-        """List distinct authorized scalar metadata values."""
+        (
+            "List distinct authorized scalar values at an effective metadata path; "
+            "arrays and objects are excluded. "
+            "Returns `field`, `values`, `total_count`, `next_cursor` and `truncated`."
+        )
         return _distinct_result(
             vault.get_distinct_metadata(
                 field,
@@ -229,27 +435,46 @@ def register_tools(
             )
         )
 
-    def get_distinct_metadata_strings(field: str) -> ToolResult:
-        """List distinct string elements in an array-valued metadata path."""
+    def get_distinct_metadata_strings(field: _MetadataField) -> ToolResult:
+        (
+            "List sorted distinct direct string elements from arrays at an "
+            "authorized effective metadata path. Ignores non-string elements "
+            "and non-array values. Returns a JSON array encoded in one text "
+            "content item; there is no pagination."
+        )
         values = vault.get_distinct_metadata_strings(field, require_principal())
         content = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
         return ToolResult(content=[TextContent(type="text", text=content)])
 
-    def get_chunk(chunk_id: str) -> dict[str, object]:
-        """Retrieve an authorized, current indexed chunk."""
+    def get_chunk(chunk_id: _ChunkId) -> dict[str, object]:
+        (
+            "Read an authorized, current indexed chunk. "
+            "Returns `chunk_id`, `source_path`, `ordinal`, `text` and `content_sha256`."
+        )
         return _chunk_result(vault.get_chunk(chunk_id, require_principal()))
 
-    def get_document(path: str) -> dict[str, object]:
-        """Read an authorized, current Markdown document."""
+    def get_document(path: _DocumentPath) -> dict[str, object]:
+        (
+            "Read an authorized, current Markdown document. "
+            "Returns `path`, separate `metadata` and `body`, and the raw-file `version`. "
+            "Metadata and body may be sanitized by server policy. Review this result "
+            "before using its version to update or delete."
+        )
         return _document_result(vault.get_document(path, require_principal()))
 
     def put_document(
-        path: str,
-        metadata: dict[str, Any] | None = None,
-        body: str | None = None,
-        expected_version: str | None = None,
+        path: _DocumentPath,
+        metadata: _PutDocumentMetadata = None,
+        body: _PutDocumentBody = None,
+        expected_version: _CreateOrUpdateVersion = None,
     ) -> dict[str, object]:
-        """Create or update an authorized Markdown document."""
+        (
+            "Create or update a Markdown document with separate metadata and body. "
+            "Metadata is written as YAML frontmatter; frontmatter in `body` is not "
+            "extracted. Supply metadata or body; creation requires body and updates "
+            "require a reviewed version. Returns `path`, `version` and `created`. "
+            "Indexing and scans may delay subsequent visibility."
+        )
         return _write_result(
             vault.put_document(
                 path,
@@ -261,12 +486,16 @@ def register_tools(
         )
 
     def put_document_metadata(
-        path: str,
-        expected_version: str,
-        metadata: dict[str, Any] | None = None,
-        metadata_yaml: str | None = None,
+        path: _DocumentPath,
+        expected_version: _ReviewedVersion,
+        metadata: _MetadataPatch = None,
+        metadata_yaml: _MetadataYamlPatch = None,
     ) -> dict[str, object]:
-        """Patch metadata using an object or YAML; updates require a reviewed version."""
+        (
+            "Patch metadata of an existing document, using exactly one of an "
+            "object or YAML text and a reviewed version. "
+            "Returns `path`, `version` and `created`; indexing and scans may delay visibility."
+        )
         return _write_result(
             vault.put_document_metadata(
                 path, expected_version, metadata, metadata_yaml, require_principal()
@@ -274,18 +503,27 @@ def register_tools(
         )
 
     def put_document_body(
-        path: str,
-        body: str,
-        expected_version: str | None = None,
-        literal: bool = False,
+        path: _DocumentPath,
+        body: _BodyInput,
+        expected_version: _CreateOrUpdateVersion = None,
+        literal: _LiteralBody = False,
     ) -> dict[str, object]:
-        """Write a body, extracting initial frontmatter unless literal is true."""
+        (
+            "Create or update a Markdown body. By default, initial YAML "
+            "frontmatter is extracted and patched into metadata, so this may "
+            "also change metadata. Invalid apparent frontmatter is rejected. "
+            "Returns `path`, `version` and `created`; indexing and scans may delay visibility."
+        )
         return _write_result(
             vault.put_document_body(path, body, expected_version, literal, require_principal())
         )
 
-    def delete_document(path: str, expected_version: str) -> dict[str, bool]:
-        """Delete an authorized current Markdown document."""
+    def delete_document(path: _DocumentPath, expected_version: _ReviewedVersion) -> dict[str, bool]:
+        (
+            "Delete an authorized current Markdown document using a reviewed version. "
+            "Returns `deleted: true` on success. A reported index cleanup error can "
+            "occur after file deletion has committed."
+        )
         vault.delete_document(path, expected_version, require_principal())
         return {"deleted": True}
 
@@ -307,5 +545,25 @@ def register_tools(
             delete_document,
         )
     }
+    read_only_tools = {
+        "metadata_search",
+        "full_text_search",
+        "vector_search",
+        "semantic_search",
+        "hybrid_knowledge_search",
+        "get_distinct_metadata",
+        "get_distinct_metadata_strings",
+        "get_chunk",
+        "get_document",
+    }
     for name in sorted(selected):
-        server.tool(functions[name], task=False)
+        annotations = (
+            ToolAnnotations(readOnlyHint=True)
+            if name in read_only_tools
+            else ToolAnnotations(
+                readOnlyHint=False,
+                destructiveHint=True,
+                idempotentHint=False,
+            )
+        )
+        server.tool(functions[name], task=False, annotations=annotations)

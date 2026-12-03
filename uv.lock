@@ -1183,7 +1183,7 @@ wheels = [
 
 [[package]]
 name = "matlock-auth"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-auth" }
 dependencies = [
     { name = "matlock-models" },
@@ -1198,7 +1198,7 @@ requires-dist = [
 
 [[package]]
 name = "matlock-cli"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-cli" }
 dependencies = [
     { name = "matlock-auth" },
@@ -1236,7 +1236,7 @@ provides-extras = ["embedding"]
 
 [[package]]
 name = "matlock-db"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-db" }
 dependencies = [
     { name = "matlock-models" },
@@ -1251,7 +1251,7 @@ requires-dist = [
 
 [[package]]
 name = "matlock-fs"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-fs" }
 dependencies = [
     { name = "matlock-models" },
@@ -1262,7 +1262,7 @@ requires-dist = [{ name = "matlock-models", editable = "packages/matlock-models"
 
 [[package]]
 name = "matlock-history"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-history" }
 dependencies = [
     { name = "matlock-models" },
@@ -1273,7 +1273,7 @@ requires-dist = [{ name = "matlock-models", editable = "packages/matlock-models"
 
 [[package]]
 name = "matlock-ingest"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-ingest" }
 dependencies = [
     { name = "matlock-db" },
@@ -1296,7 +1296,7 @@ requires-dist = [
 
 [[package]]
 name = "matlock-mcp"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-mcp" }
 dependencies = [
     { name = "cryptography" },
@@ -1325,12 +1325,12 @@ requires-dist = [
 
 [[package]]
 name = "matlock-models"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-models" }
 
 [[package]]
 name = "matlock-scan"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-scan" }
 dependencies = [
     { name = "matlock-db" },
@@ -1345,7 +1345,7 @@ requires-dist = [
 
 [[package]]
 name = "matlock-text"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-text" }
 dependencies = [
     { name = "matlock-models" },
@@ -1369,7 +1369,7 @@ provides-extras = ["embedding"]
 
 [[package]]
 name = "matlock-vault"
-version = "3.2.0"
+version = "3.3.0"
 source = { editable = "packages/matlock-vault" }
 dependencies = [
     { name = "matlock-auth" },

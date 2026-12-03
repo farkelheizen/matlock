@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
+from importlib.metadata import version as package_version
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -54,11 +55,15 @@ class MCPServerTests(unittest.TestCase):
                 server_config(Path(temporary) / "oauth-state"),
             )
 
-        async def list_names() -> set[str]:
+        async def list_names_and_version() -> tuple[set[str], str]:
             async with Client(server) as client:
-                return {tool.name for tool in await client.list_tools()}
+                names = {tool.name for tool in await client.list_tools()}
+                server_version = client.initialize_result.serverInfo.version
+                return names, server_version
 
-        self.assertEqual(asyncio.run(list_names()), {"metadata_search"})
+        names, server_version = asyncio.run(list_names_and_version())
+        self.assertEqual(names, {"metadata_search"})
+        self.assertEqual(server_version, package_version("matlock-mcp"))
 
     def test_create_server_rejects_missing_query_embedding_before_startup(self) -> None:
         auth = auth_service()

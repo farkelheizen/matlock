@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 3.3.0 (pending release)
+
+- Add client-facing MCP tool descriptions, argument guidance, and advisory read/write annotations.
+- Report the installed `matlock-mcp` package version in MCP `serverInfo`.
+
 ## 3.2.0 (pending release)
 
 - Add version-checked metadata and body writes as MCP tools and trusted-local CLI commands.
