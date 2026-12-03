@@ -49,3 +49,7 @@ must name them individually. See the [write demo](../demos/document-writes.md).
 The [simulation](../demos/local-mcp-simulation.md) bypasses authentication on
 purpose; use the [deployment guide](../deployment/mcp-google-oidc-cloudflare.md)
 for real access.
+
+See the [MCP tool reference](matlock-mcp-tools.md) for all registered tools,
+their generated argument schemas, return shapes, descriptions, and current
+MCP hint metadata.
