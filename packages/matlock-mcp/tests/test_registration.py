@@ -10,7 +10,7 @@ from unittest.mock import Mock
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from matlock_auth import AuthService, OIDCConfig, OIDCVerifier, PrincipalResolver
-from matlock_mcp.config import MCPServerConfig, ToolSelection
+from matlock_mcp.config import ALL_TOOLS, MCPServerConfig, ToolSelection
 from matlock_mcp.controls import CallControls, RollingLimiter, current_principal
 from matlock_mcp.registration import register_tools
 from matlock_models import Chunk, Principal, SearchResult
@@ -97,6 +97,422 @@ class MCPRegistrationTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             asyncio.run(call_without_identity())
         vault.get_distinct_metadata_strings.assert_not_called()
+
+    def test_registered_tools_expose_hints_without_changing_schemas(self) -> None:
+        auth = make_auth()
+        vault = Mock()
+        vault.auth_service = auth
+        vault.trusted_local = False
+        server = FastMCP("metadata-test", tasks=False)
+        register_tools(server, vault, ToolSelection(ALL_TOOLS), auth)
+
+        async def inspect_tools() -> None:
+            async with Client(server) as client:
+                tools = {tool.name: tool for tool in await client.list_tools()}
+            self.assertEqual(set(tools), ALL_TOOLS)
+
+            expected_descriptions = {
+                "metadata_search": (
+                    "Find authorized, current documents by metadata, attributes "
+                    "and/or path. Filters are optional. Returns a page with "
+                    "`results`, `total_count`, `next_cursor` and `truncated`; "
+                    "document hits have null `chunk_id` and `content`."
+                ),
+                "full_text_search": (
+                    "Find authorized, current chunks matching a literal full-text "
+                    "phrase. Returns a page with `results`, `total_count`, "
+                    "`next_cursor` and `truncated`."
+                ),
+                "vector_search": (
+                    "Find authorized, current chunks using a vector in the "
+                    "configured embedding space. Returns a page with `results`, "
+                    "`total_count`, `next_cursor` and `truncated`; vector hits "
+                    "include `distance`."
+                ),
+                "semantic_search": (
+                    "Find authorized, current chunks by embedding query text "
+                    "with the configured server-side embedder. Returns a page "
+                    "with `results`, `total_count`, `next_cursor` and `truncated`."
+                ),
+                "hybrid_knowledge_search": (
+                    "Find authorized, current chunks by combining literal "
+                    "full-text and semantic search with reciprocal-rank fusion. "
+                    "Requires a configured query embedder. Returns a page with "
+                    "`results`, `total_count`, `next_cursor` and `truncated`."
+                ),
+                "get_distinct_metadata": (
+                    "List distinct authorized scalar values at an effective "
+                    "metadata path; arrays and objects are excluded. Returns "
+                    "`field`, `values`, `total_count`, `next_cursor` and `truncated`."
+                ),
+                "get_distinct_metadata_strings": (
+                    "List sorted distinct direct string elements from arrays at "
+                    "an authorized effective metadata path. Ignores non-string "
+                    "elements and non-array values. Returns a JSON array encoded "
+                    "in one text content item; there is no pagination."
+                ),
+                "get_chunk": (
+                    "Read an authorized, current indexed chunk. Returns "
+                    "`chunk_id`, `source_path`, `ordinal`, `text` and "
+                    "`content_sha256`."
+                ),
+                "get_document": (
+                    "Read an authorized, current Markdown document. Returns "
+                    "`path`, separate `metadata` and `body`, and the raw-file "
+                    "`version`. Metadata and body may be sanitized by server "
+                    "policy. Review this result before using its version to "
+                    "update or delete."
+                ),
+                "put_document": (
+                    "Create or update a Markdown document with separate metadata "
+                    "and body. Metadata is written as YAML frontmatter; "
+                    "frontmatter in `body` is not extracted. Supply metadata or "
+                    "body; creation requires body and updates require a reviewed "
+                    "version. Returns `path`, `version` and `created`. Indexing "
+                    "and scans may delay subsequent visibility."
+                ),
+                "put_document_metadata": (
+                    "Patch metadata of an existing document, using exactly one "
+                    "of an object or YAML text and a reviewed version. Returns "
+                    "`path`, `version` and `created`; indexing and scans may "
+                    "delay visibility."
+                ),
+                "put_document_body": (
+                    "Create or update a Markdown body. By default, initial YAML "
+                    "frontmatter is extracted and patched into metadata, so this "
+                    "may also change metadata. Invalid apparent frontmatter is "
+                    "rejected. Returns `path`, `version` and `created`; indexing "
+                    "and scans may delay visibility."
+                ),
+                "delete_document": (
+                    "Delete an authorized current Markdown document using a "
+                    "reviewed version. Returns `deleted: true` on success. A "
+                    "reported index cleanup error can occur after file deletion "
+                    "has committed."
+                ),
+            }
+            read_only = {
+                "metadata_search",
+                "full_text_search",
+                "vector_search",
+                "semantic_search",
+                "hybrid_knowledge_search",
+                "get_distinct_metadata",
+                "get_distinct_metadata_strings",
+                "get_chunk",
+                "get_document",
+            }
+            expected_fields = {
+                "metadata_search": {
+                    "metadata_filters", "attribute_filters", "limit", "cursor",
+                    "path_pattern",
+                },
+                "full_text_search": {
+                    "keyword_query", "metadata_filters", "attribute_filters",
+                    "limit", "cursor", "path_pattern",
+                },
+                "vector_search": {
+                    "vector", "embedding_space", "metadata_filters",
+                    "attribute_filters", "limit", "cursor", "path_pattern",
+                },
+                "semantic_search": {
+                    "semantic_query", "metadata_filters", "attribute_filters",
+                    "limit", "cursor", "path_pattern",
+                },
+                "hybrid_knowledge_search": {
+                    "query", "metadata_filters", "attribute_filters", "limit",
+                    "cursor", "path_pattern",
+                },
+                "get_distinct_metadata": {"field", "limit", "cursor"},
+                "get_distinct_metadata_strings": {"field"},
+                "get_chunk": {"chunk_id"},
+                "get_document": {"path"},
+                "put_document": {"path", "metadata", "body", "expected_version"},
+                "put_document_metadata": {
+                    "path", "expected_version", "metadata", "metadata_yaml",
+                },
+                "put_document_body": {
+                    "path", "body", "expected_version", "literal",
+                },
+                "delete_document": {"path", "expected_version"},
+            }
+            expected_types = {
+                "metadata_search": {
+                    "metadata_filters": "object", "attribute_filters": "object",
+                    "limit": "integer", "cursor": "string", "path_pattern": "string",
+                },
+                "full_text_search": {
+                    "keyword_query": "string", "metadata_filters": "object",
+                    "attribute_filters": "object", "limit": "integer",
+                    "cursor": "string", "path_pattern": "string",
+                },
+                "vector_search": {
+                    "vector": "array", "embedding_space": "string",
+                    "metadata_filters": "object", "attribute_filters": "object",
+                    "limit": "integer", "cursor": "string", "path_pattern": "string",
+                },
+                "semantic_search": {
+                    "semantic_query": "string", "metadata_filters": "object",
+                    "attribute_filters": "object", "limit": "integer",
+                    "cursor": "string", "path_pattern": "string",
+                },
+                "hybrid_knowledge_search": {
+                    "query": "string", "metadata_filters": "object",
+                    "attribute_filters": "object", "limit": "integer",
+                    "cursor": "string", "path_pattern": "string",
+                },
+                "get_distinct_metadata": {
+                    "field": "string", "limit": "integer", "cursor": "string",
+                },
+                "get_distinct_metadata_strings": {"field": "string"},
+                "get_chunk": {"chunk_id": "string"},
+                "get_document": {"path": "string"},
+                "put_document": {
+                    "path": "string", "metadata": "object", "body": "string",
+                    "expected_version": "string",
+                },
+                "put_document_metadata": {
+                    "path": "string", "expected_version": "string",
+                    "metadata": "object", "metadata_yaml": "string",
+                },
+                "put_document_body": {
+                    "path": "string", "body": "string",
+                    "expected_version": "string", "literal": "boolean",
+                },
+                "delete_document": {
+                    "path": "string", "expected_version": "string",
+                },
+            }
+            expected_required = {
+                "metadata_search": [],
+                "full_text_search": ["keyword_query"],
+                "vector_search": ["vector", "embedding_space"],
+                "semantic_search": ["semantic_query"],
+                "hybrid_knowledge_search": ["query"],
+                "get_distinct_metadata": ["field"],
+                "get_distinct_metadata_strings": ["field"],
+                "get_chunk": ["chunk_id"],
+                "get_document": ["path"],
+                "put_document": ["path"],
+                "put_document_metadata": ["path", "expected_version"],
+                "put_document_body": ["path", "body"],
+                "delete_document": ["path", "expected_version"],
+            }
+            expected_defaults = {
+                "metadata_search": {
+                    "metadata_filters": None, "attribute_filters": None,
+                    "limit": 20, "cursor": None, "path_pattern": None,
+                },
+                "full_text_search": {
+                    "metadata_filters": None, "attribute_filters": None,
+                    "limit": 20, "cursor": None, "path_pattern": None,
+                },
+                "vector_search": {
+                    "metadata_filters": None, "attribute_filters": None,
+                    "limit": 20, "cursor": None, "path_pattern": None,
+                },
+                "semantic_search": {
+                    "metadata_filters": None, "attribute_filters": None,
+                    "limit": 20, "cursor": None, "path_pattern": None,
+                },
+                "hybrid_knowledge_search": {
+                    "metadata_filters": None, "attribute_filters": None,
+                    "limit": 20, "cursor": None, "path_pattern": None,
+                },
+                "get_distinct_metadata": {"limit": 10, "cursor": None},
+                "put_document": {
+                    "metadata": None, "body": None, "expected_version": None,
+                },
+                "put_document_metadata": {"metadata": None, "metadata_yaml": None},
+                "put_document_body": {"expected_version": None, "literal": False},
+            }
+            search_descriptions = {
+                "metadata_filters": (
+                    "Optional equality filters on effective document metadata, "
+                    "including virtual metadata. Keys are dotted paths; all "
+                    "entries must match. Arrays match as whole values, not by "
+                    'membership. Example: {"project.name":"alpha"}.'
+                ),
+                "attribute_filters": (
+                    "Optional equality filters on server-allowlisted attributes. "
+                    "Keys start with `document.` or `chunk.`, for example "
+                    "`document.reviewed`; all entries must match. Chunk filters "
+                    "cannot match document-only metadata results."
+                ),
+                "limit": "Page size from 1 to 100; default 20.",
+                "cursor": (
+                    "Opaque `next_cursor` from a previous page. Reuse the same "
+                    "tool, query, filters, path pattern, limit and caller; "
+                    "otherwise start a new search."
+                ),
+                "path_pattern": (
+                    "Optional case-sensitive canonical vault-relative path "
+                    "pattern, at most 4096 characters, using `/`. `*` matches "
+                    "within a segment; a whole `**` segment matches zero or "
+                    "more segments; `[*]` is a literal `*`. Example: "
+                    "`projects/**/*.md`. Omit or use null for no path filter."
+                ),
+            }
+            field_description = (
+                "Dotted metadata path of identifiers, at most 128 characters, "
+                "for example `project.name`."
+            )
+            path_description = (
+                "Canonical vault-relative Markdown path using `/`, for example "
+                "`projects/notes.md`."
+            )
+            version_description = (
+                "Raw-file SHA-256 version from the `get_document` response "
+                "whose contents were reviewed. On conflict, read and review again."
+            )
+            create_version_description = (
+                version_description
+                + " Required for updates; omit for exclusive creation."
+            )
+            expected_argument_descriptions = {
+                name: dict(search_descriptions)
+                for name in (
+                    "metadata_search",
+                    "full_text_search",
+                    "vector_search",
+                    "semantic_search",
+                    "hybrid_knowledge_search",
+                )
+            }
+            expected_argument_descriptions["full_text_search"]["keyword_query"] = (
+                "Nonempty phrase to match as literal full text, not an FTS query expression."
+            )
+            expected_argument_descriptions["vector_search"].update({
+                "vector": (
+                    "Nonempty, finite, nonzero numeric vector matching the index dimensions."
+                ),
+                "embedding_space": "Embedding-space identifier matching the index.",
+            })
+            expected_argument_descriptions["semantic_search"]["semantic_query"] = (
+                "Text to embed for semantic search."
+            )
+            expected_argument_descriptions["hybrid_knowledge_search"]["query"] = (
+                "Nonempty text used as a literal full-text phrase and as the semantic query."
+            )
+            expected_argument_descriptions["get_distinct_metadata"] = {
+                "field": field_description,
+                "limit": "Page size from 1 to 100; default 10.",
+                "cursor": (
+                    "Opaque `next_cursor` from a previous page; reuse the same "
+                    "field, limit and caller."
+                ),
+            }
+            expected_argument_descriptions["get_distinct_metadata_strings"] = {
+                "field": field_description,
+            }
+            expected_argument_descriptions["get_chunk"] = {
+                "chunk_id": "Chunk identifier: 24 or 64 lowercase hexadecimal characters.",
+            }
+            expected_argument_descriptions["get_document"] = {
+                "path": path_description,
+            }
+            expected_argument_descriptions["put_document"] = {
+                "path": path_description,
+                "metadata": (
+                    "JSON object to merge into frontmatter metadata; not YAML or "
+                    "JSON text. Omission preserves metadata on update. Default "
+                    "merge is top-level shallow replacement; a trusted server "
+                    "hook may change it."
+                ),
+                "body": (
+                    "Markdown body. An empty body is valid; creation requires "
+                    "body. Omission preserves body on update. Initial "
+                    "frontmatter-looking text remains body and is not extracted "
+                    "into metadata."
+                ),
+                "expected_version": create_version_description,
+            }
+            expected_argument_descriptions["put_document_metadata"] = {
+                "path": path_description,
+                "expected_version": version_description,
+                "metadata": (
+                    "JSON object patch, mutually exclusive with `metadata_yaml`. "
+                    "By default, top-level keys replace existing values; nested "
+                    "values replace and null is stored. A trusted server hook "
+                    "may change the merge."
+                ),
+                "metadata_yaml": (
+                    "YAML mapping text for the same metadata patch, mutually "
+                    "exclusive with `metadata`; strict parsing applies."
+                ),
+            }
+            expected_argument_descriptions["put_document_body"] = {
+                "path": path_description,
+                "body": (
+                    "Body to write; initial YAML frontmatter is extracted unless "
+                    "`literal` is true. An empty body is valid."
+                ),
+                "expected_version": create_version_description,
+                "literal": (
+                    "If true, preserve initial frontmatter-looking text as body "
+                    "rather than extracting metadata; default false."
+                ),
+            }
+            expected_argument_descriptions["delete_document"] = {
+                "path": path_description,
+                "expected_version": version_description,
+            }
+
+            for name, tool in tools.items():
+                with self.subTest(tool=name):
+                    self.assertEqual(tool.description, expected_descriptions[name])
+                    self.assertEqual(
+                        tool.annotations.model_dump(exclude_none=True),
+                        (
+                            {"readOnlyHint": True}
+                            if name in read_only
+                            else {
+                                "readOnlyHint": False,
+                                "destructiveHint": True,
+                                "idempotentHint": False,
+                            }
+                        ),
+                    )
+                    schema = tool.inputSchema
+                    properties = schema["properties"]
+                    self.assertEqual(set(properties), expected_fields[name])
+                    self.assertEqual(schema.get("required", []), expected_required[name])
+                    for field, expected_type in expected_types[name].items():
+                        property_schema = properties[field]
+                        property_types = {property_schema.get("type")}
+                        property_types.update(
+                            branch.get("type")
+                            for branch in property_schema.get("anyOf", [])
+                        )
+                        self.assertIn(expected_type, property_types)
+                    if name == "vector_search":
+                        self.assertEqual(
+                            properties["vector"]["items"]["type"],
+                            "number",
+                        )
+                    self.assertEqual(
+                        set(expected_argument_descriptions[name]),
+                        expected_fields[name],
+                    )
+                    for field, description in expected_argument_descriptions[name].items():
+                        self.assertEqual(properties[field].get("description"), description)
+                    for field, default in expected_defaults.get(name, {}).items():
+                        self.assertEqual(properties[field]["default"], default)
+                    expected_output_schema = (
+                        None
+                        if name == "get_distinct_metadata_strings"
+                        else (
+                            {
+                                "additionalProperties": {"type": "boolean"},
+                                "type": "object",
+                            }
+                            if name == "delete_document"
+                            else {"additionalProperties": True, "type": "object"}
+                        )
+                    )
+                    self.assertEqual(tool.outputSchema, expected_output_schema)
+
+        asyncio.run(inspect_tools())
 
     def test_registered_tools_map_arguments_and_results_and_hide_disabled_tools(self) -> None:
         auth = make_auth()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Sequence
+from importlib.metadata import version as package_version
 
 from fastmcp import FastMCP
 from matlock_auth import AuthService
@@ -52,6 +53,7 @@ def create_server(
     provider = MCPGoogleProvider(config)
     server = FastMCP(
         config.name,
+        version=package_version("matlock-mcp"),
         auth=provider,
         mask_error_details=True,
         strict_input_validation=True,
