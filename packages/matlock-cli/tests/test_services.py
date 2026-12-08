@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from matlock_auth import InvalidToken, VerifiedIdentity
 from matlock_cli import ConfigurationError, build_services, load_config
 from matlock_db import DatabaseConfig, RepositoryError, initialize_repository
 from matlock_history import HistoryError
@@ -91,26 +89,6 @@ class ServiceCompositionTests(unittest.TestCase):
         ):
             with build_services(config, load_embedding=False) as services:
                 self.assertIsNone(services.embedder)
-
-    def test_local_oauth_composes_auth_without_google_verifier(self) -> None:
-        self.config_path.write_text(
-            f'[vault]\nroot = "{self.vault_root}"\nvault_id = "{self.vault_id}"\n'
-            '[database]\npath = "index.sqlite3"\n'
-            '[auth.users]\nalice = ["reader"]\n'
-            '[mcp]\nenabled = true\ngoogle_enabled = false\n'
-            '[mcp.local]\nenabled = true\ncredential_file = "accounts.json"\n'
-            'allowed_redirect_uris = ["http://127.0.0.1:*/callback"]\n',
-            encoding="utf-8",
-        )
-        config = load_config(self.config_path, env={})
-        with build_services(config) as services:
-            assert services.auth is not None
-            identity = VerifiedIdentity("local", "alice", datetime.now(UTC) + timedelta(minutes=5))
-            self.assertEqual(services.auth.resolve_verified_identity(identity).roles, {"reader"})
-            with self.assertRaises(InvalidToken):
-                services.auth.authenticate_bearer("unverified")
-        with self.assertRaisesRegex(ValueError, "use run_local_listeners"):
-            build_services(config, include_mcp=True)
 
 
 if __name__ == "__main__":

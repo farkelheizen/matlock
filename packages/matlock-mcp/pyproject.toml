@@ -17,7 +17,6 @@ dependencies = [
     "py-key-value-aio[disk,wrappers-encryption]==0.3.0",
     "pydantic>=2.11.9,<3",
     "starlette>=0.45,<1",
-    "uvicorn>=0.35",
 ]
 
 [tool.uv.sources]

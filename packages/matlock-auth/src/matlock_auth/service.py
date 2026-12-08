@@ -22,7 +22,7 @@ _DecisionCacheKey = tuple[int, str, tuple[str, ...], Action, str, str | None, st
 class AuthService:
     def __init__(
         self,
-        verifier: OIDCVerifier | None,
+        verifier: OIDCVerifier,
         principal_resolver: PrincipalResolver,
         rules: Iterable[ACLRule] = (),
         *,
@@ -42,8 +42,7 @@ class AuthService:
         self._verifier = verifier
         self._principal_resolver = principal_resolver
         self._identity_cache: BoundedTTLCache[_IdentityCacheKey, Principal] = BoundedTTLCache(
-            verifier.config.identity_cache_capacity if verifier is not None else 10_000,
-            monotonic_clock,
+            verifier.config.identity_cache_capacity, monotonic_clock
         )
         self._decision_cache: BoundedTTLCache[_DecisionCacheKey, PermissionDecision] = (
             BoundedTTLCache(decision_cache_capacity, monotonic_clock)
@@ -71,8 +70,6 @@ class AuthService:
             return self._policy_snapshot
 
     def authenticate_bearer(self, token: str) -> Principal:
-        if self._verifier is None:
-            raise InvalidToken("OIDC bearer authentication is not configured")
         if not isinstance(token, str) or not token:
             raise InvalidToken("bearer token is required")
         try:
@@ -235,5 +232,4 @@ class AuthService:
     def clear_caches(self) -> None:
         self._identity_cache.clear()
         self._decision_cache.clear()
-        if self._verifier is not None:
-            self._verifier.clear_cache()
+        self._verifier.clear_cache()

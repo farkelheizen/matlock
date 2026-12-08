@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-- Add independently enabled local OAuth and Google MCP listeners, with shared
-  authorization and interactive local account management.
-
 ## 3.3.0 (pending release)
 
 - Add client-facing MCP tool descriptions, argument guidance, and advisory read/write annotations.

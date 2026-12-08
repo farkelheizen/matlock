@@ -78,16 +78,14 @@ def build_services(
             else None
         )
         auth: AuthService | None = None
-        if not config.auth.trusted_local:
-            if config.auth.oidc is None and (
-                config.mcp is None or config.mcp.local_oauth is None
-            ):
-                raise ConfigurationError("remote services require an OIDC AuthService")
+        if config.auth.oidc is not None:
             auth = AuthService(
-                OIDCVerifier(config.auth.oidc) if config.auth.oidc is not None else None,
+                OIDCVerifier(config.auth.oidc),
                 PrincipalResolver(config.auth.user_roles),
                 config.auth.rules,
             )
+        elif not config.auth.trusted_local:
+            raise ConfigurationError("remote services require an OIDC AuthService")
 
         ingest = IngestPipeline(
             repository,

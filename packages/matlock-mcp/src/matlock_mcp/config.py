@@ -86,69 +86,6 @@ class MCPTransportConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class MCPLocalOAuthConfig:
-    base_url: str
-    credential_file: Path
-    state_dir: Path
-    allowed_redirect_uris: tuple[str, ...]
-    transport: MCPTransportConfig = field(
-        default_factory=lambda: MCPTransportConfig(port=8082)
-    )
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.transport, MCPTransportConfig):
-            raise ValueError("local transport must be an MCPTransportConfig")
-        try:
-            parsed = urlsplit(self.base_url)
-            port = parsed.port
-        except (TypeError, ValueError) as exc:
-            raise ValueError("local base_url must be the loopback listener origin") from exc
-        if (
-            parsed.scheme != "http"
-            or parsed.hostname != self.transport.host
-            or port != self.transport.port
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.path not in ("", "/")
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("local base_url must be the loopback listener origin")
-        for field_name in ("credential_file", "state_dir"):
-            path = getattr(self, field_name)
-            if not isinstance(path, Path) or not path.is_absolute():
-                raise ValueError(f"{field_name} must be an absolute path")
-        _validate_redirect_uris(self.allowed_redirect_uris)
-
-
-def _validate_redirect_uris(uris: tuple[str, ...]) -> None:
-    if not isinstance(uris, tuple) or not uris:
-        raise ValueError("allowed_redirect_uris must be a non-empty tuple")
-    if any(not isinstance(uri, str) or not uri for uri in uris):
-        raise ValueError("allowed_redirect_uris must contain non-empty strings")
-    if len(set(uris)) != len(uris):
-        raise ValueError("allowed_redirect_uris must be unique")
-    for uri in uris:
-        if _LOCAL_REDIRECT.fullmatch(uri):
-            continue
-        if "*" in uri:
-            raise ValueError("redirect URI wildcard is not allowed")
-        parsed_uri = urlsplit(uri)
-        try:
-            _ = parsed_uri.port
-        except ValueError as exc:
-            raise ValueError("redirect URI has an invalid port") from exc
-        if (
-            parsed_uri.scheme not in {"https", "http"}
-            or parsed_uri.hostname is None
-            or parsed_uri.username is not None
-            or parsed_uri.password is not None
-            or parsed_uri.fragment
-        ):
-            raise ValueError("redirect URI must be an absolute HTTP(S) URL")
-
-
-@dataclass(frozen=True, slots=True)
 class MCPServerConfig:
     base_url: str
     google_client_id: str
@@ -164,65 +101,41 @@ class MCPServerConfig:
     name: str = "Matlock 3"
     max_argument_bytes: int = 8 * 1024 * 1024
     rate_limit_per_minute: int = 60
-    google_enabled: bool = True
-    local_oauth: MCPLocalOAuthConfig | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.google_enabled, bool):
-            raise ValueError("google_enabled must be a bool")
-        if self.local_oauth is not None and not isinstance(self.local_oauth, MCPLocalOAuthConfig):
-            raise ValueError("local_oauth must be an MCPLocalOAuthConfig")
-        if not self.google_enabled and self.local_oauth is None:
-            raise ValueError("at least one MCP listener must be enabled")
-        if self.google_enabled:
-            if not isinstance(self.base_url, str) or not self.base_url:
-                raise ValueError("base_url must be a non-empty HTTPS origin")
-            parsed = urlsplit(self.base_url)
-            try:
-                _ = parsed.port
-            except ValueError as exc:
-                raise ValueError("base_url has an invalid port") from exc
-            if (
-                parsed.scheme != "https"
-                or parsed.hostname is None
-                or parsed.username is not None
-                or parsed.password is not None
-                or parsed.path not in ("", "/")
-                or parsed.query
-                or parsed.fragment
-            ):
-                raise ValueError("base_url must be an HTTPS origin")
-            for field_name in ("google_client_id", "google_client_secret", "signing_key"):
-                value = getattr(self, field_name)
-                if not isinstance(value, str) or not value.strip():
-                    raise ValueError(f"{field_name} must be a non-empty string")
-            if len(self.signing_key) < 32:
-                raise ValueError("signing_key must be at least 32 characters")
-            if not isinstance(self.state_dir, Path) or not self.state_dir.is_absolute():
-                raise ValueError("state_dir must be an absolute path")
-        for field_name in ("name",):
+        if not isinstance(self.base_url, str) or not self.base_url:
+            raise ValueError("base_url must be a non-empty HTTPS origin")
+        parsed = urlsplit(self.base_url)
+        try:
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("base_url has an invalid port") from exc
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname is None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("base_url must be an HTTPS origin")
+        for field_name in ("google_client_id", "google_client_secret", "signing_key", "name"):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{field_name} must be a non-empty string")
+        if len(self.signing_key) < 32:
+            raise ValueError("signing_key must be at least 32 characters")
+        if not isinstance(self.state_dir, Path) or not self.state_dir.is_absolute():
+            raise ValueError("state_dir must be an absolute path")
         if not isinstance(self.transport, MCPTransportConfig):
             raise ValueError("transport must be an MCPTransportConfig")
-        if self.local_oauth is not None:
-            if self.google_enabled and (
-                self.transport.host == self.local_oauth.transport.host
-                and self.transport.port == self.local_oauth.transport.port
-            ):
-                raise ValueError("Google and local listeners must use different ports")
         for field_name in ("max_argument_bytes", "rate_limit_per_minute"):
             value = getattr(self, field_name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{field_name} must be a positive integer")
-        if self.google_enabled and self.max_argument_bytes > self.transport.max_request_bytes:
+        if self.max_argument_bytes > self.transport.max_request_bytes:
             raise ValueError("max_argument_bytes must not exceed the request byte limit")
-        if (
-            self.local_oauth is not None
-            and self.max_argument_bytes > self.local_oauth.transport.max_request_bytes
-        ):
-            raise ValueError("max_argument_bytes must not exceed the local request byte limit")
         if self.embedding_space is not None and (
             not isinstance(self.embedding_space, str) or not self.embedding_space.strip()
         ):
@@ -236,8 +149,6 @@ class MCPServerConfig:
         unknown = self.enabled_tools - ALL_TOOLS
         if unknown:
             raise ValueError(f"unknown tools: {', '.join(sorted(unknown))}")
-        if not self.google_enabled:
-            return
         if not isinstance(self.allowed_emails, frozenset) or not self.allowed_emails:
             raise ValueError("allowed_emails must be a non-empty frozenset")
         if any(not isinstance(email, str) for email in self.allowed_emails):
@@ -248,7 +159,30 @@ class MCPServerConfig:
         ):
             raise ValueError("allowed_emails must contain valid email addresses")
         object.__setattr__(self, "allowed_emails", normalized_emails)
-        _validate_redirect_uris(self.allowed_redirect_uris)
+        if not isinstance(self.allowed_redirect_uris, tuple) or not self.allowed_redirect_uris:
+            raise ValueError("allowed_redirect_uris must be a non-empty tuple")
+        if len(set(self.allowed_redirect_uris)) != len(self.allowed_redirect_uris):
+            raise ValueError("allowed_redirect_uris must be unique")
+        for uri in self.allowed_redirect_uris:
+            if not isinstance(uri, str) or not uri:
+                raise ValueError("allowed_redirect_uris must contain non-empty strings")
+            if _LOCAL_REDIRECT.fullmatch(uri):
+                continue
+            if "*" in uri:
+                raise ValueError("redirect URI wildcard is not allowed")
+            parsed_uri = urlsplit(uri)
+            try:
+                _ = parsed_uri.port
+            except ValueError as exc:
+                raise ValueError("redirect URI has an invalid port") from exc
+            if (
+                parsed_uri.scheme not in {"https", "http"}
+                or parsed_uri.hostname is None
+                or parsed_uri.username is not None
+                or parsed_uri.password is not None
+                or parsed_uri.fragment
+            ):
+                raise ValueError("redirect URI must be an absolute HTTP(S) URL")
 
 
 def tool_selection(config: MCPServerConfig) -> ToolSelection:

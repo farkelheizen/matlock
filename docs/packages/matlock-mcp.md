@@ -2,13 +2,9 @@
 
 MCP server composition, transport controls, and tool mappings around the vault.
 Import `MCPServerConfig`, `MCPTransportConfig`, `create_server`,
-`register_tools`, and `run_server` from `matlock_mcp`. `run_local_listeners`
-composes the local listener and optional Google listener over one shared vault
-and authentication service. `provision_local_account` and `remove_local_account`
-manage the private local credential file; callers must obtain passwords
-privately. The single-server `create_server` interface remains Google-only.
-Matlock dependencies: models, auth, and vault. See
-[local OAuth configuration](../configuration.md#local-oauth-listener).
+`register_tools`, and `run_server` from `matlock_mcp`. Matlock dependencies:
+models, auth, and vault. Google authentication and loopback HTTP transport are
+configured by the adapter.
 
 Search tools accept frontmatter values through `metadata_filters`. Attribute
 filters use `document.` or `chunk.` prefixes and only configured allowlisted
