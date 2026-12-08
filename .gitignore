@@ -19,6 +19,7 @@ pip-wheel-metadata/
 
 # Test and coverage reports
 .pytest_cache/
+/.local-auth-testdata/
 .tox/
 .nox/
 .coverage
