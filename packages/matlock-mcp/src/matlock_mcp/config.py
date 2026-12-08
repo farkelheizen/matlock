@@ -94,7 +94,6 @@ class MCPLocalOAuthConfig:
     transport: MCPTransportConfig = field(
         default_factory=lambda: MCPTransportConfig(port=8082)
     )
-    registration_only_redirect_uris: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.transport, MCPTransportConfig):
@@ -120,16 +119,6 @@ class MCPLocalOAuthConfig:
             if not isinstance(path, Path) or not path.is_absolute():
                 raise ValueError(f"{field_name} must be an absolute path")
         _validate_redirect_uris(self.allowed_redirect_uris)
-        _validate_registration_only_redirect_uris(self.registration_only_redirect_uris)
-
-
-def _validate_registration_only_redirect_uris(uris: tuple[str, ...]) -> None:
-    if not isinstance(uris, tuple):
-        raise ValueError("registration_only_redirect_uris must be a tuple")
-    if uris:
-        _validate_redirect_uris(uris)
-        if any("*" in uri for uri in uris):
-            raise ValueError("registration-only redirect URI wildcard is not allowed")
 
 
 def _validate_redirect_uris(uris: tuple[str, ...]) -> None:

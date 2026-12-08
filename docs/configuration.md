@@ -72,7 +72,7 @@ configurable and retains its existing default.
 | `[vault.policy]` | `freshness_max_bytes = 67108864`, `freshness_max_files = 10000`, and `attribute_filter_allowlist`. |
 | `[mcp]` | `enabled = false`, `google_enabled = true`; Google `base_url`, `google_client_id`, `allowed_emails`, `allowed_redirect_uris`, `state_dir`; shared `enabled_tools`, `rate_limit_per_minute`, `max_argument_bytes`, and `name`. |
 | `[mcp.transport]` | Google listener: `host = "127.0.0.1"`, `port = 8081`, `path = "/mcp"`, `max_request_bytes = 8388608`. Host must be a loopback IP. |
-| `[mcp.local]` | `enabled = false`; local `host = "127.0.0.1"`, `port = 8082`, `path = "/mcp"`, `max_request_bytes = 8388608`, `base_url` (defaults to the listener HTTP origin), `credential_file` (required), `state_dir = ".matlock/local-oauth-state"`, `allowed_redirect_uris` (required), and `registration_only_redirect_uris = []`. |
+| `[mcp.local]` | `enabled = false`; local `host = "127.0.0.1"`, `port = 8082`, `path = "/mcp"`, `max_request_bytes = 8388608`, `base_url` (defaults to the listener HTTP origin), `credential_file` (required), `state_dir = ".matlock/local-oauth-state"`, and `allowed_redirect_uris` (required). |
 
 The default MCP tool set includes `put_document_metadata` and
 `put_document_body`. Explicit `enabled_tools` lists do not gain additional
@@ -120,34 +120,6 @@ builds are upgraded after a successful sign-in. `allowed_redirect_uris` is an
 explicit allowlist; loopback wildcard ports are supported for `localhost` and
 `127.0.0.1`. Do not allow
 redirects you do not trust.
-
-Some clients register additional callbacks that they do not use locally. To
-accept their metadata without allowing those callbacks to receive authorization
-responses, optionally list their exact URIs in `registration_only_redirect_uris`.
-These entries do not by themselves authorize a redirect; `allowed_redirect_uris`
-remains the authorization allowlist, including when a URI appears in both
-lists. Wildcards are not supported in the registration-only
-list. When it is nonempty, every authorization request must explicitly supply
-an allowed `redirect_uri`. Registration and authorization are still subject to
-the client's registered redirect URIs.
-
-For example, the installed VS Code desktop client was observed registering the
-following additional callbacks; actual end-to-end compatibility remains
-unverified:
-
-```toml
-[mcp.local]
-allowed_redirect_uris = ["http://127.0.0.1:*"]
-registration_only_redirect_uris = [
-  "http://127.0.0.1/",
-  "https://vscode.dev/redirect",
-  "https://insiders.vscode.dev/redirect",
-]
-```
-
-The client may fall back to another loopback port if its preferred callback port
-is occupied. Authorization still requires the selected URI to match the
-client's registration, so that fallback may fail.
 
 The local listener uses HTTP on the same host, not TLS. It rejects unexpected
 Host and Origin headers, but loopback is not a security boundary against other
