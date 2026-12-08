@@ -28,13 +28,22 @@ overrides. Values use TOML syntax, including quotes for strings. See
 | `diff BEFORE_SHA256 AFTER_SHA256` | Show a text diff between two stored snapshots. |
 | `restore PATH SNAPSHOT_SHA256 --confirm` | Restore exact snapshot bytes and re-index the file. Confirmation is required. |
 | `compact-prune [--dry-run]` | Compact closed daily logs and prune snapshots outside configured retention floors; dry-run reports without changing history. |
-| `mcp` | Start the configured authenticated MCP server on its loopback origin. |
+| `local-oauth-account USERNAME [--delete]` | Interactively create or replace a local OAuth account, or delete it and invalidate its grants. |
+| `mcp` | Start the configured authenticated MCP listener or listeners. |
 
 `search`, `ingest`, `scan`, both document-write commands, `history`, `diff`,
 `restore`, and `compact-prune`
 require explicit `auth.trusted_local = true`; `mcp` instead requires remote
 auth configuration and rejects trusted-local mode. Initialization is special:
 it can run before normal authentication configuration.
+
+For local OAuth, configure the user in `[auth.users]` and create the private
+credential directory first. Run `matlock --config CONFIG local-oauth-account
+USERNAME` in a private terminal; the password is requested twice without echo
+and must contain 12–1024 UTF-8 bytes. Updating a password invalidates existing
+grants. `--delete` removes the account without prompting for a password and
+invalidates its grants. The command does not accept a password as an argument
+or environment variable. See [local OAuth configuration](configuration.md#local-oauth-listener).
 
 For both writes, `--file -` reads UTF-8 from stdin. Metadata input must be an
 explicit YAML or JSON mapping; duplicate keys, aliases, non-string keys,

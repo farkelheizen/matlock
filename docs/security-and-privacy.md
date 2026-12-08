@@ -4,11 +4,17 @@
 
 - Local search, ingest, scan, and document writes require `auth.trusted_local = true`. This is a
   trust decision for the local process, not authentication. MCP rejects that
-  mode and requires configured Google authentication, user-role mappings, and
-  ACL rules.
+  mode and requires an enabled Google or local OAuth listener, user-role
+  mappings, and ACL rules.
 - Remote authorization defaults to deny; explicit deny takes precedence.
   Search results require both search and read permission. Never treat a tunnel
   or forwarded identity header as a substitute for application authentication.
+- Local OAuth runs on a separate loopback HTTP listener; never route a public
+  tunnel to it. It rejects unexpected Host/Origin headers, but HTTP does not
+  protect credentials from a hostile process on the same host. Local account
+  hashes and state require private owner-only POSIX storage. OAuth tokens and
+  registrations are process-local and are revoked on restart; changing or
+  removing an account invalidates its tokens.
 - The filesystem layer confines paths to the configured vault, rejects unsafe
   traversal and links, and uses atomic publication with version checks. External
   uncoordinated writers can still race after the final check.
@@ -55,6 +61,6 @@ caller-specific authorization of the resulting metadata scope. Review enabled
 MCP tools and ACLs before exposing the service. See the
 [deployment guide](deployment/mcp-google-oidc-cloudflare.md).
 
-The real Gemini GUI through Cloudflare Tunnel with Google OIDC has not been
-accepted end-to end. Passing local tests or a simulated MCP demo is not evidence
-of real deployment security or acceptance.
+The real Gemini GUI through Cloudflare Tunnel with Google OIDC and VS Code with
+local OAuth have not been accepted end-to-end. Passing local tests or a
+simulated MCP demo is not evidence of real deployment security or acceptance.

@@ -20,9 +20,9 @@ from matlock_auth import AuthService, InvalidToken, VerifiedIdentity
 from matlock_models import Principal
 from mcp.server.auth.provider import RegistrationError
 from mcp.shared.auth import InvalidRedirectUriError, OAuthClientInformationFull
-from pydantic import AnyUrl
+from pydantic import AnyHttpUrl, AnyUrl
 
-from .config import MCPServerConfig
+from .config import MCPLocalOAuthConfig, MCPServerConfig
 
 GOOGLE_ISSUER = "https://accounts.google.com"
 _LOCAL_REDIRECT = re.compile(r"http://(localhost|127\.0\.0\.1):\*(/[^?#]*)?\Z")
@@ -108,6 +108,33 @@ def principal_from_access_token(
             VerifiedIdentity(GOOGLE_ISSUER, email, expires_at)
         )
     except InvalidToken:
+        return None
+
+
+def principal_from_local_access_token(
+    token: FastMCPAccessToken | None,
+    config: MCPLocalOAuthConfig,
+    auth_service: AuthService,
+) -> Principal | None:
+    if token is None or not isinstance(token.claims, dict):
+        return None
+    username = token.claims.get("matlock_local_user")
+    expiry = token.expires_at
+    if (
+        not isinstance(username, str)
+        or not username
+        or token.subject != username
+        or token.resource != str(AnyHttpUrl(config.base_url.rstrip("/") + config.transport.path))
+        or isinstance(expiry, bool)
+        or not isinstance(expiry, int)
+    ):
+        return None
+    try:
+        identity = VerifiedIdentity(
+            config.base_url.rstrip("/"), username, datetime.fromtimestamp(expiry, UTC)
+        )
+        return auth_service.resolve_verified_identity(identity)
+    except (InvalidToken, OverflowError, OSError, ValueError):
         return None
 
 

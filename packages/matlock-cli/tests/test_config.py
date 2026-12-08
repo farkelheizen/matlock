@@ -176,6 +176,47 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, "Unknown key"):
             load_config(self.config_path, env={})
 
+    def test_local_oauth_does_not_require_google_credentials(self) -> None:
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "test"\n'
+            '[auth.users]\n"alice@example.test" = ["reader"]\n'
+            '[mcp]\nenabled = true\ngoogle_enabled = false\n'
+            '[mcp.local]\nenabled = true\ncredential_file = "accounts.json"\n'
+            'allowed_redirect_uris = ["http://127.0.0.1:*/callback"]\n'
+        )
+        selected = load_config(self.config_path, env={})
+        assert selected.mcp is not None
+        assert selected.mcp.local_oauth is not None
+        self.assertFalse(selected.mcp.google_enabled)
+        self.assertIsNone(selected.auth.oidc)
+        self.assertEqual(selected.mcp.local_oauth.base_url, "http://127.0.0.1:8082")
+        self.assertEqual(
+            selected.mcp.local_oauth.credential_file, self.base.resolve() / "accounts.json"
+        )
+
+    def test_mcp_requires_enabled_listener(self) -> None:
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "test"\n'
+            '[auth.users]\n"alice@example.test" = ["reader"]\n'
+            '[mcp]\nenabled = true\ngoogle_enabled = false\n'
+        )
+        with self.assertRaisesRegex(ValueError, "at least one MCP listener"):
+            load_config(self.config_path, env={})
+
+    def test_local_only_argument_limit_ignores_disabled_google_transport(self) -> None:
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "test"\n'
+            '[auth.users]\nalice = ["reader"]\n'
+            '[mcp]\nenabled = true\ngoogle_enabled = false\nmax_argument_bytes = 8192\n'
+            '[mcp.transport]\nmax_request_bytes = 1024\n'
+            '[mcp.local]\nenabled = true\ncredential_file = "accounts.json"\n'
+            'max_request_bytes = 16384\n'
+            'allowed_redirect_uris = ["http://127.0.0.1:*/callback"]\n'
+        )
+        selected = load_config(self.config_path, env={})
+        assert selected.mcp is not None
+        self.assertEqual(selected.mcp.max_argument_bytes, 8192)
+
 
 if __name__ == "__main__":
     unittest.main()

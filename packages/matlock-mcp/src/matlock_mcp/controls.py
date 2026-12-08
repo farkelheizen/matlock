@@ -32,7 +32,7 @@ from matlock_vault import (
 )
 from pydantic import TypeAdapter, ValidationError
 
-from .auth import principal_from_access_token
+from .auth import principal_from_access_token, principal_from_local_access_token
 from .config import MCPServerConfig
 from .errors import HookDenied, MCPCallRejected
 
@@ -189,6 +189,8 @@ class CallControls(Middleware):
         limiter: RollingLimiter,
         hooks: tuple[PreCallHook, ...] = (),
         events: AccessEvents | None = None,
+        *,
+        local_listener: bool = False,
     ) -> None:
         self.server = server
         self.auth_service = auth_service
@@ -196,6 +198,9 @@ class CallControls(Middleware):
         self.limiter = limiter
         self.hooks = hooks
         self.events = events if events is not None else AccessEvents()
+        if local_listener and config.local_oauth is None:
+            raise ValueError("local listener requires local OAuth configuration")
+        self.local_listener = local_listener
 
     async def on_call_tool(
         self,
@@ -212,9 +217,14 @@ class CallControls(Middleware):
         succeeded = False
         identity_token: Token[Principal | None] | None = None
         try:
-            principal = principal_from_access_token(
-                get_access_token(), self.config, self.auth_service
-            )
+            token = get_access_token()
+            if self.local_listener:
+                assert self.config.local_oauth is not None
+                principal = principal_from_local_access_token(
+                    token, self.config.local_oauth, self.auth_service
+                )
+            else:
+                principal = principal_from_access_token(token, self.config, self.auth_service)
             if principal is None:
                 raise MCPCallRejected("unauthenticated")
             event["user_name"] = principal.user_name

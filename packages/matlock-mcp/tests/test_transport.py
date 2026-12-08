@@ -3,19 +3,182 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import socket
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 from fastmcp import FastMCP
 from matlock_mcp.auth import MCPGoogleProvider
-from matlock_mcp.config import MCPServerConfig, MCPTransportConfig
+from matlock_mcp.config import MCPLocalOAuthConfig, MCPServerConfig, MCPTransportConfig
 from matlock_mcp.controls import AccessEvents
-from matlock_mcp.transport import RegistrationFailureEvents, RequestSizeLimit, run_server
+from matlock_mcp.transport import (
+    LocalOriginGuard,
+    RegistrationFailureEvents,
+    RequestSizeLimit,
+    _run_listener_servers,
+    run_server,
+)
+from starlette.applications import Starlette
 from starlette.middleware import Middleware
+from starlette.responses import PlainTextResponse
+
+
+class LocalOriginGuardTests(unittest.TestCase):
+    def test_all_paths_require_exact_host_and_at_most_one_matching_origin(self) -> None:
+        async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            await PlainTextResponse("ok")(scope, receive, send)
+
+        async def exercise() -> None:
+            guarded = LocalOriginGuard(app, "http://127.0.0.1:8082")
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=guarded), base_url="http://127.0.0.1:8082"
+            ) as client:
+                for path in ("/mcp", "/register", "/local-login", "/.well-known/test"):
+                    self.assertEqual((await client.get(path)).status_code, 200)
+                    for headers in (
+                        [("Host", "evil.example")],
+                        [("Host", "127.0.0.1:8082"), ("Host", "evil.example")],
+                        [("Origin", "http://evil.example")],
+                        [("Origin", "http://127.0.0.1:8082"), ("Origin", "http://evil.example")],
+                    ):
+                        self.assertEqual((await client.get(path, headers=headers)).status_code, 403)
+                    self.assertEqual(
+                        (await client.get(path, headers={"Origin": "http://127.0.0.1:8082"}))
+                        .status_code,
+                        200,
+                    )
+
+        asyncio.run(exercise())
+
+    def test_listener_sockets_are_all_bound_before_server_runs_and_closed_after(self) -> None:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        local = MCPLocalOAuthConfig(
+            base_url=f"http://127.0.0.1:{port}",
+            credential_file=Path("/tmp/accounts.json"),
+            state_dir=Path("/tmp/local-state"),
+            allowed_redirect_uris=("http://127.0.0.1:*/callback",),
+            transport=MCPTransportConfig(port=port),
+        )
+        config = MCPServerConfig(
+            base_url="",
+            google_client_id="",
+            google_client_secret="",
+            signing_key="",
+            allowed_emails=frozenset(),
+            allowed_redirect_uris=(),
+            state_dir=Path("/tmp/unused"),
+            google_enabled=False,
+            local_oauth=local,
+        )
+        server = FastMCP("local-only", tasks=False)
+        with patch("matlock_mcp.transport.uvicorn.Server") as server_type:
+            server_type.return_value.started = True
+            _run_listener_servers(None, server, config)
+            sockets = server_type.return_value.run.call_args.kwargs["sockets"]
+            self.assertEqual(len(sockets), 1)
+            self.assertEqual(sockets[0].fileno(), -1)
+        with socket.socket() as check:
+            check.bind(("127.0.0.1", port))
+
+    def test_second_listener_bind_failure_closes_first_before_startup(self) -> None:
+        with socket.socket() as occupied, socket.socket() as reserve:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            reserve.bind(("127.0.0.1", 0))
+            local_port = reserve.getsockname()[1]
+            google_port = occupied.getsockname()[1]
+            reserve.close()
+            local = MCPLocalOAuthConfig(
+                base_url=f"http://127.0.0.1:{local_port}",
+                credential_file=Path("/tmp/accounts.json"),
+                state_dir=Path("/tmp/local-state"),
+                allowed_redirect_uris=("http://127.0.0.1:*/callback",),
+                transport=MCPTransportConfig(port=local_port),
+            )
+            config = MCPServerConfig(
+                base_url="https://mcp.example.test",
+                google_client_id="client",
+                google_client_secret="secret",
+                signing_key="s" * 40,
+                allowed_emails=frozenset({"alice@example.test"}),
+                allowed_redirect_uris=("http://127.0.0.1:*/callback",),
+                state_dir=Path("/tmp/google-state"),
+                transport=MCPTransportConfig(port=google_port),
+                local_oauth=local,
+            )
+            with patch("matlock_mcp.transport.uvicorn.Server") as server_type:
+                with self.assertRaises(OSError):
+                    _run_listener_servers(
+                        FastMCP("google", tasks=False), FastMCP("local", tasks=False), config
+                    )
+                server_type.assert_not_called()
+            with socket.socket() as check:
+                check.bind(("127.0.0.1", local_port))
+
+    def test_second_application_startup_failure_closes_first_lifespan(self) -> None:
+        from matlock_mcp.transport import _listener_app
+
+        events: list[str] = []
+
+        @asynccontextmanager
+        async def local_lifespan(app: Starlette) -> Any:
+            events.append("local-start")
+            try:
+                yield
+            finally:
+                events.append("local-stop")
+
+        @asynccontextmanager
+        async def failing_lifespan(app: Starlette) -> Any:
+            events.append("google-start")
+            raise RuntimeError("startup failed")
+            yield
+
+        local = MCPLocalOAuthConfig(
+            base_url="http://127.0.0.1:8082",
+            credential_file=Path("/tmp/accounts.json"),
+            state_dir=Path("/tmp/local-state"),
+            allowed_redirect_uris=("http://127.0.0.1:*/callback",),
+        )
+        config = MCPServerConfig(
+            base_url="https://mcp.example.test",
+            google_client_id="client",
+            google_client_secret="secret",
+            signing_key="s" * 40,
+            allowed_emails=frozenset({"alice@example.test"}),
+            allowed_redirect_uris=("http://127.0.0.1:*/callback",),
+            state_dir=Path("/tmp/google-state"),
+            local_oauth=local,
+        )
+        local_server = Mock()
+        local_server.http_app.return_value = Starlette(lifespan=local_lifespan)
+        google_server = Mock()
+        google_server.http_app.return_value = Starlette(lifespan=failing_lifespan)
+        app = _listener_app(google_server, local_server, config)
+
+        async def exercise() -> None:
+            messages = iter([{"type": "lifespan.startup"}])
+            sent: list[dict[str, Any]] = []
+
+            async def receive() -> dict[str, Any]:
+                return next(messages)
+
+            async def send(message: dict[str, Any]) -> None:
+                sent.append(message)
+
+            with self.assertRaisesRegex(RuntimeError, "startup failed"):
+                await app({"type": "lifespan", "asgi": {"version": "3.0"}}, receive, send)
+            self.assertEqual(sent[0]["type"], "lifespan.startup.failed")
+            self.assertEqual(events, ["local-start", "google-start", "local-stop"])
+
+        asyncio.run(exercise())
 
 
 class RequestSizeLimitTests(unittest.TestCase):

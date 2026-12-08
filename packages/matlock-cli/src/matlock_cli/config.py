@@ -12,7 +12,7 @@ from typing import Any
 from matlock_auth import ACLRule, OIDCConfig, RuleEffect
 from matlock_db import DatabaseConfig
 from matlock_ingest import IngestConfig
-from matlock_mcp import MCPServerConfig, MCPTransportConfig
+from matlock_mcp import MCPLocalOAuthConfig, MCPServerConfig, MCPTransportConfig
 from matlock_mcp.config import DEFAULT_TOOLS, VECTOR_TOOLS
 from matlock_scan import ScannerConfig
 from matlock_text import ChunkOptions, EmbeddingConfig, TextConfig
@@ -384,6 +384,8 @@ def load_config(
         mcp_table,
         {
             "enabled",
+            "google_enabled",
+            "local",
             "base_url",
             "google_client_id",
             "allowed_emails",
@@ -403,6 +405,22 @@ def load_config(
         transport_table,
         {"host", "port", "path", "max_request_bytes"},
         "mcp.transport",
+    )
+    local_table = _table(mcp_table, "local", "mcp.local")
+    _reject_unknown(
+        local_table,
+        {
+            "enabled",
+            "base_url",
+            "credential_file",
+            "state_dir",
+            "allowed_redirect_uris",
+            "host",
+            "port",
+            "path",
+            "max_request_bytes",
+        },
+        "mcp.local",
     )
     mcp_hook_table = _table(mcp_table, "hooks", "mcp.hooks")
     _reject_unknown(mcp_hook_table, {"pre_call"}, "mcp.hooks")
@@ -464,25 +482,31 @@ def load_config(
     mcp: MCPServerConfig | None = None
     oidc: OIDCConfig | None = None
     if mcp_enabled and not initialization_only:
-        client_id = _environment_or_string(
-            selected_env,
-            "MATLOCK_GOOGLE_CLIENT_ID",
-            mcp_table.get("google_client_id"),
-            "mcp.google_client_id",
-        )
-        client_secret = _required_environment(selected_env, "MATLOCK_GOOGLE_CLIENT_SECRET")
-        signing_key = _required_environment(selected_env, "MATLOCK_MCP_SIGNING_KEY")
-        base_url = _string(mcp_table, "base_url", "")
-        allowed_emails = _string_list(
-            mcp_table,
-            "allowed_emails",
-            _comma_environment(selected_env, "MATLOCK_GOOGLE_ALLOWED_EMAILS"),
-        )
-        redirects = _string_list(
-            mcp_table,
-            "allowed_redirect_uris",
-            _comma_environment(selected_env, "MATLOCK_MCP_ALLOWED_REDIRECT_URIS"),
-        )
+        google_enabled = _boolean(mcp_table, "google_enabled", True)
+        local_enabled = _boolean(local_table, "enabled", False)
+        client_id = client_secret = signing_key = base_url = ""
+        allowed_emails: list[str] = []
+        redirects: list[str] = []
+        if google_enabled:
+            client_id = _environment_or_string(
+                selected_env,
+                "MATLOCK_GOOGLE_CLIENT_ID",
+                mcp_table.get("google_client_id"),
+                "mcp.google_client_id",
+            )
+            client_secret = _required_environment(selected_env, "MATLOCK_GOOGLE_CLIENT_SECRET")
+            signing_key = _required_environment(selected_env, "MATLOCK_MCP_SIGNING_KEY")
+            base_url = _string(mcp_table, "base_url", "")
+            allowed_emails = _string_list(
+                mcp_table,
+                "allowed_emails",
+                _comma_environment(selected_env, "MATLOCK_GOOGLE_ALLOWED_EMAILS"),
+            )
+            redirects = _string_list(
+                mcp_table,
+                "allowed_redirect_uris",
+                _comma_environment(selected_env, "MATLOCK_MCP_ALLOWED_REDIRECT_URIS"),
+            )
         transport = MCPTransportConfig(
             host=_string(transport_table, "host", "127.0.0.1"),
             port=_integer(transport_table, "port", 8081, 1, 65535),
@@ -500,6 +524,39 @@ def load_config(
             base,
             "mcp.state_dir",
         )
+        local_oauth = None
+        if local_enabled:
+            local_transport = MCPTransportConfig(
+                host=_string(local_table, "host", "127.0.0.1"),
+                port=_integer(local_table, "port", 8082, 1, 65535),
+                path=_string(local_table, "path", "/mcp"),
+                max_request_bytes=_integer(
+                    local_table, "max_request_bytes", 8 * 1024 * 1024, 1, 64 * 1024 * 1024
+                ),
+            )
+            host = local_transport.host
+            origin_host = f"[{host}]" if ":" in host else host
+            local_oauth = MCPLocalOAuthConfig(
+                base_url=_string(
+                    local_table, "base_url", f"http://{origin_host}:{local_transport.port}"
+                ),
+                credential_file=_private_path(
+                    local_table.get("credential_file"), base, "mcp.local.credential_file"
+                ),
+                state_dir=_private_path(
+                    local_table.get("state_dir", ".matlock/local-oauth-state"),
+                    base,
+                    "mcp.local.state_dir",
+                ),
+                allowed_redirect_uris=tuple(_string_list(local_table, "allowed_redirect_uris")),
+                transport=local_transport,
+            )
+        request_limits = []
+        if google_enabled:
+            request_limits.append(transport.max_request_bytes)
+        if local_oauth is not None:
+            request_limits.append(local_oauth.transport.max_request_bytes)
+        argument_limit = min(request_limits) if request_limits else transport.max_request_bytes
         mcp = MCPServerConfig(
             base_url=base_url,
             google_client_id=client_id,
@@ -518,7 +575,7 @@ def load_config(
                 "max_argument_bytes",
                 8 * 1024 * 1024,
                 1,
-                transport.max_request_bytes,
+                argument_limit,
             ),
             rate_limit_per_minute=_environment_or_integer(
                 selected_env,
@@ -529,23 +586,28 @@ def load_config(
                 1,
                 1_000_000,
             ),
+            google_enabled=google_enabled,
+            local_oauth=local_oauth,
         )
         if trusted_local:
             raise ConfigurationError("MCP cannot run with auth.trusted_local enabled")
         if not users:
             raise ConfigurationError("Remote MCP requires [auth.users] role mappings")
-        issuer = _string(auth_table, "issuer", "https://accounts.google.com")
-        audience = _string(auth_table, "audience", client_id)
-        if audience != client_id:
-            raise ConfigurationError("auth.audience must match the Google OAuth client ID")
-        oidc = OIDCConfig(
-            issuer=issuer,
-            audience=audience,
-            discovery_url=_optional_string(auth_table.get("discovery_url"), "auth.discovery_url"),
-            jwks_uri=_optional_string(auth_table.get("jwks_uri"), "auth.jwks_uri"),
-            jwks_ttl_seconds=_integer(auth_table, "jwks_ttl_seconds", 3600, 3600, 21600),
-            identity_ttl_seconds=_integer(auth_table, "identity_ttl_seconds", 60, 60, 300),
-        )
+        if google_enabled:
+            issuer = _string(auth_table, "issuer", "https://accounts.google.com")
+            audience = _string(auth_table, "audience", client_id)
+            if audience != client_id:
+                raise ConfigurationError("auth.audience must match the Google OAuth client ID")
+            oidc = OIDCConfig(
+                issuer=issuer,
+                audience=audience,
+                discovery_url=_optional_string(
+                    auth_table.get("discovery_url"), "auth.discovery_url"
+                ),
+                jwks_uri=_optional_string(auth_table.get("jwks_uri"), "auth.jwks_uri"),
+                jwks_ttl_seconds=_integer(auth_table, "jwks_ttl_seconds", 3600, 3600, 21600),
+                identity_ttl_seconds=_integer(auth_table, "identity_ttl_seconds", 60, 60, 300),
+            )
     elif not trusted_local and not initialization_only:
         raise ConfigurationError(
             "Set auth.trusted_local=true for local operations or enable remote [mcp]"
@@ -830,6 +892,12 @@ def _path(value: object, base: Path, label: str, *, required: bool = False) -> P
         raise ConfigurationError(f"{label} must be a non-empty path")
     path = Path(value).expanduser()
     return (base / path).resolve() if not path.is_absolute() else path.resolve()
+
+
+def _private_path(value: object, base: Path, label: str) -> Path:
+    if not isinstance(value, str) or not value:
+        raise ConfigurationError(f"{label} must be a non-empty path")
+    return Path(os.path.abspath(base / Path(value).expanduser()))
 
 
 def _string(table: dict[str, Any], name: str, default: str) -> str:

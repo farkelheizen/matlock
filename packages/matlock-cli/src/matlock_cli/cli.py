@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import json
 import os
 import signal
 import sys
 import tomllib
+import warnings
 from collections.abc import Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime
@@ -16,7 +18,7 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
-from matlock_auth import AuthError
+from matlock_auth import AuthError, canonical_user_name
 from matlock_db import (
     RepositoryError,
     SchemaError,
@@ -27,7 +29,12 @@ from matlock_db import (
 from matlock_fs import FileSystemError
 from matlock_history import HistoryQuery, HistoryStore
 from matlock_ingest import IngestError
-from matlock_mcp import run_server
+from matlock_mcp import (
+    provision_local_account,
+    remove_local_account,
+    run_local_listeners,
+    run_server,
+)
 from matlock_models import JSONValue, SearchRequest
 from matlock_text import parse_metadata_text
 from matlock_vault import RestoreIndexError, VaultError
@@ -133,6 +140,11 @@ def _parser() -> argparse.ArgumentParser:
     compact_prune.add_argument("--dry-run", action="store_true")
 
     commands.add_parser("mcp", help="start the authenticated MCP server")
+    local_account = commands.add_parser(
+        "local-oauth-account", help="create, update, or remove a local OAuth account"
+    )
+    local_account.add_argument("username", help="user name already configured in auth.users")
+    local_account.add_argument("--delete", action="store_true", help="remove the account")
     return parser
 
 
@@ -286,15 +298,49 @@ def _dispatch(args: argparse.Namespace, config: AppConfig) -> int:
             )
         _write_json(compaction_report)
         return 0
+    if args.command == "local-oauth-account":
+        if config.mcp is None or config.mcp.local_oauth is None:
+            raise ConfigurationError("local OAuth must be enabled to manage accounts")
+        username = canonical_user_name(args.username)
+        if args.delete:
+            username = remove_local_account(config.mcp.local_oauth.credential_file, username)
+            _write_json({"status": "removed", "user_name": username})
+            return 0
+        if username not in config.auth.user_roles:
+            raise ConfigurationError("local OAuth user must have an auth.users mapping")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                password = getpass.getpass("Password: ")
+                confirmation = getpass.getpass("Confirm password: ")
+        except (getpass.GetPassWarning, EOFError) as exc:
+            raise ConfigurationError("a private interactive terminal is required") from exc
+        if password != confirmation:
+            raise ConfigurationError("passwords do not match")
+        username = provision_local_account(
+            config.mcp.local_oauth.credential_file, username, password
+        )
+        _write_json({"status": "updated", "user_name": username})
+        return 0
     if args.command == "mcp":
+        local_enabled = config.mcp is not None and config.mcp.local_oauth is not None
         with build_services(
             config,
-            include_mcp=True,
+            include_mcp=not local_enabled,
             initialize_scan=config.scan.disclosure_enabled,
         ) as services:
-            if services.mcp_server is None or config.mcp is None:
+            if config.mcp is None:
                 raise ConfigurationError("MCP server composition was not created")
-            run_server(services.mcp_server, config.mcp.transport)
+            if local_enabled:
+                if services.auth is None:
+                    raise ConfigurationError("MCP authentication was not created")
+                run_local_listeners(
+                    services.vault, services.auth, config.mcp, services.hooks.mcp_pre_call
+                )
+            else:
+                if services.mcp_server is None:
+                    raise ConfigurationError("MCP server composition was not created")
+                run_server(services.mcp_server, config.mcp.transport)
         return 0
     raise ConfigurationError(f"unsupported command: {args.command}")
 

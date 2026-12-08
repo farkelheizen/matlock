@@ -1,21 +1,33 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+import getpass
 import hashlib
 import io
 import json
 import os
+import re
+import socket
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
+import httpx
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 from matlock_cli import main
 from matlock_cli.cli import _parser, _search_request
 from matlock_cli.config import load_config
 from matlock_db import DatabaseConfig, initialize_repository, open_repository
+from matlock_mcp import provision_local_account
 
 
 class CommandLineTests(unittest.TestCase):
@@ -181,6 +193,217 @@ class CommandLineTests(unittest.TestCase):
 
         self.assertEqual(result, 0, stderr.getvalue())
         run_server.assert_called_once()
+
+    def test_local_oauth_account_and_listener_without_google_credentials(self) -> None:
+        repository = initialize_repository(DatabaseConfig(self.base / "index.sqlite3", "test"))
+        repository.close()
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "test"\n'
+            '[database]\npath = "index.sqlite3"\n'
+            '[auth.users]\n"alice@example.test" = ["reader"]\n'
+            '[mcp]\nenabled = true\ngoogle_enabled = false\n'
+            '[mcp.local]\nenabled = true\ncredential_file = "accounts.json"\n'
+            'allowed_redirect_uris = ["http://127.0.0.1:*/callback"]\n'
+        )
+        result, _, error = self.invoke("check-config")
+        self.assertEqual(result, 0, error)
+        with patch("matlock_cli.cli.getpass.getpass", return_value="not-a-real-password"):
+            result, output, error = self.invoke("local-oauth-account", "ALICE@example.test")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["user_name"], "alice@example.test")
+        credentials = self.base / "accounts.json"
+        self.assertNotIn("not-a-real-password", credentials.read_text())
+        self.assertEqual(credentials.stat().st_mode & 0o777, 0o600)
+        with patch("matlock_cli.cli.run_local_listeners") as run_listeners:
+            result, _, error = self.invoke("mcp")
+        self.assertEqual(result, 0, error)
+        run_listeners.assert_called_once()
+        result, output, error = self.invoke("local-oauth-account", "alice@example.test", "--delete")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["status"], "removed")
+        self.assertNotIn("alice@example.test", credentials.read_text())
+
+    def test_local_oauth_account_requires_mapped_user_and_private_matching_passwords(self) -> None:
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "test"\n'
+            '[auth.users]\nalice = ["reader"]\n'
+            '[mcp]\nenabled = true\ngoogle_enabled = false\n'
+            '[mcp.local]\nenabled = true\ncredential_file = "accounts.json"\n'
+            'allowed_redirect_uris = ["http://127.0.0.1:*/callback"]\n'
+        )
+        with patch("matlock_cli.cli.getpass.getpass") as password:
+            result, _, error = self.invoke("local-oauth-account", "other")
+            self.assertEqual(result, 2)
+            self.assertIn("auth.users", error)
+            password.assert_not_called()
+        with patch("matlock_cli.cli.getpass.getpass", side_effect=["password-one", "password-two"]):
+            result, _, error = self.invoke("local-oauth-account", "alice")
+            self.assertEqual(result, 2)
+            self.assertIn("do not match", error)
+        with patch("matlock_cli.cli.getpass.getpass", side_effect=getpass.GetPassWarning()):
+            result, _, error = self.invoke("local-oauth-account", "alice")
+            self.assertEqual(result, 2)
+            self.assertIn("private interactive terminal", error)
+        self.assertFalse((self.base / "accounts.json").exists())
+
+    def test_real_local_oauth_listener_and_vault_acl(self) -> None:
+        repository = initialize_repository(DatabaseConfig(self.base / "index.sqlite3", "test"))
+        repository.close()
+        (self.vault / "allowed").mkdir()
+        (self.vault / "private").mkdir()
+        (self.vault / "allowed" / "note.md").write_text("# Allowed\nfictional content\n")
+        (self.vault / "private" / "note.md").write_text("# Private\nfictional content\n")
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "test"\n'
+            '[database]\npath = "index.sqlite3"\n[auth]\ntrusted_local = true\n'
+        )
+        result, _, error = self.invoke("ingest", "--once")
+        self.assertEqual(result, 0, error)
+        provision_local_account(self.base / "accounts.json", "alice", "not-a-real-password")
+        with socket.socket() as first, socket.socket() as second:
+            first.bind(("127.0.0.1", 0))
+            second.bind(("127.0.0.1", 0))
+            local_port, google_port = first.getsockname()[1], second.getsockname()[1]
+        base = f"http://127.0.0.1:{local_port}"
+        callback = "http://127.0.0.1:9000/callback"
+        verifier = "a" * 43
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode()).digest()
+        ).decode().rstrip("=")
+
+        for google_enabled in (False, True):
+            with self.subTest(google_enabled=google_enabled):
+                google_settings = (
+                    'base_url = "https://mcp.example.test"\n'
+                    'google_client_id = "fictional-client"\n'
+                    'allowed_emails = ["alice@example.test"]\n'
+                    f'allowed_redirect_uris = ["{callback}"]\n'
+                    if google_enabled else ""
+                )
+                self.write_config(
+                    '[vault]\nroot = "vault"\nvault_id = "test"\n'
+                    '[database]\npath = "index.sqlite3"\n'
+                    '[auth.users]\nalice = ["reader"]\n'
+                    '[[auth.rules]]\nsubject = "role:reader"\n'
+                    'actions = ["search", "read"]\neffect = "allow"\n'
+                    'path_prefix = "allowed"\n'
+                    f'[mcp]\nenabled = true\ngoogle_enabled = {str(google_enabled).lower()}\n'
+                    'enabled_tools = ["metadata_search", "get_document"]\n'
+                    f'{google_settings}'
+                    f'[mcp.transport]\nport = {google_port}\n'
+                    f'[mcp.local]\nenabled = true\nport = {local_port}\n'
+                    'credential_file = "accounts.json"\n'
+                    f'allowed_redirect_uris = ["{callback}"]\n'
+                )
+                env = {"PATH": os.defpath}
+                if google_enabled:
+                    env.update(
+                        MATLOCK_GOOGLE_CLIENT_SECRET="fictional-secret",
+                        MATLOCK_MCP_SIGNING_KEY="s" * 40,
+                    )
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "matlock_cli", "--config", str(self.config), "mcp"],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+
+                async def exercise(process: subprocess.Popen[bytes], google_enabled: bool) -> None:
+                    async with httpx.AsyncClient(base_url=base, trust_env=False) as client:
+                        for _ in range(100):
+                            if process.poll() is not None:
+                                self.fail("MCP process exited during startup")
+                            try:
+                                discovery = await client.get(
+                                    "/.well-known/oauth-authorization-server"
+                                )
+                                if discovery.status_code == 200:
+                                    break
+                            except httpx.ConnectError:
+                                pass
+                            await asyncio.sleep(0.05)
+                        else:
+                            self.fail("MCP listener did not become ready")
+                        registration = await client.post(
+                            "/register",
+                            json={
+                                "redirect_uris": [callback],
+                                "token_endpoint_auth_method": "none",
+                                "grant_types": ["authorization_code", "refresh_token"],
+                                "response_types": ["code"],
+                            },
+                        )
+                        self.assertEqual(registration.status_code, 201, registration.text)
+                        client_id = registration.json()["client_id"]
+                        authorization = await client.get(
+                            "/authorize",
+                            params={
+                                "response_type": "code", "client_id": client_id,
+                                "redirect_uri": callback, "code_challenge": challenge,
+                                "code_challenge_method": "S256", "resource": base + "/mcp",
+                            },
+                        )
+                        self.assertEqual(authorization.status_code, 302)
+                        page = await client.get(authorization.headers["location"])
+                        fields = dict(
+                            re.findall(r'name="(transaction|csrf)" value="([^"]+)"', page.text)
+                        )
+                        login = await client.post(
+                            "/local-login",
+                            data={**fields, "username": "alice", "password": "not-a-real-password"},
+                            headers={"Origin": base},
+                        )
+                        self.assertEqual(login.status_code, 303)
+                        code = parse_qs(urlsplit(login.headers["location"]).query)["code"][0]
+                        response = await client.post(
+                            "/token",
+                            data={
+                                "grant_type": "authorization_code", "client_id": client_id,
+                                "code": code, "redirect_uri": callback, "code_verifier": verifier,
+                                "resource": base + "/mcp",
+                            },
+                        )
+                        self.assertEqual(response.status_code, 200, response.text)
+                        token = response.json()["access_token"]
+                        transport = StreamableHttpTransport(
+                            base + "/mcp", headers={"Authorization": f"Bearer {token}"}
+                        )
+                        async with Client(transport) as mcp_client:
+                            found = await mcp_client.call_tool_mcp("metadata_search", {})
+                            self.assertFalse(found.isError)
+                            assert found.structuredContent is not None
+                            self.assertEqual(found.structuredContent["total_count"], 1)
+                            allowed = await mcp_client.call_tool_mcp(
+                                "get_document", {"path": "allowed/note.md"}
+                            )
+                            denied = await mcp_client.call_tool_mcp(
+                                "get_document", {"path": "private/note.md"}
+                            )
+                            self.assertFalse(allowed.isError)
+                            self.assertTrue(denied.isError)
+                        if google_enabled:
+                            public = await client.post(
+                                f"http://127.0.0.1:{google_port}/mcp",
+                                headers={"Authorization": f"Bearer {token}"},
+                                json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                      "params": {}},
+                            )
+                            self.assertEqual(public.status_code, 401)
+                        else:
+                            with self.assertRaises(httpx.ConnectError):
+                                await client.get(f"http://127.0.0.1:{google_port}/mcp")
+
+                try:
+                    asyncio.run(exercise(process, google_enabled))
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                    try:
+                        _, stderr = process.communicate(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        _, stderr = process.communicate(timeout=10)
+                        self.fail("MCP process did not stop: " + stderr.decode(errors="replace"))
 
     def test_cli_init_ingest_search_and_scan_use_one_synthetic_vault(self) -> None:
         self.write_config('[vault]\nroot = "vault"\n[database]\npath = "index.sqlite3"\n')

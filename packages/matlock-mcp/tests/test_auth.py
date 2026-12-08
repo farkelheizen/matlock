@@ -16,9 +16,10 @@ from matlock_mcp.auth import (
     MCPGoogleProvider,
     _redirect_allowed,
     principal_from_access_token,
+    principal_from_local_access_token,
     verified_google_email,
 )
-from matlock_mcp.config import MCPServerConfig
+from matlock_mcp.config import MCPLocalOAuthConfig, MCPServerConfig
 from mcp.server.auth.provider import RegistrationError
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import AnyUrl
@@ -61,6 +62,46 @@ def access_token(
 
 
 class MCPAuthTests(unittest.TestCase):
+    def test_local_identity_uses_configured_roles_and_resource(self) -> None:
+        local = MCPLocalOAuthConfig(
+            base_url="http://127.0.0.1:8082",
+            credential_file=Path("/tmp/accounts.json"),
+            state_dir=Path("/tmp/local-state"),
+            allowed_redirect_uris=("http://127.0.0.1:*/callback",),
+        )
+        auth = AuthService(None, PrincipalResolver({"alice": {"reader"}}))
+        token = AccessToken(
+            token="local-token",
+            client_id="local-client",
+            scopes=[],
+            expires_at=int(time()) + 60,
+            subject="alice",
+            resource="http://127.0.0.1:8082/mcp",
+            claims={"matlock_local_user": "alice"},
+        )
+        principal = principal_from_local_access_token(token, local, auth)
+        assert principal is not None
+        self.assertEqual(principal.user_name, "alice")
+        self.assertEqual(principal.roles, frozenset({"reader"}))
+        self.assertIsNone(
+            principal_from_local_access_token(
+                token.model_copy(update={"resource": "https://public.example/mcp"}), local, auth
+            )
+        )
+        self.assertIsNone(
+            principal_from_local_access_token(
+                token.model_copy(update={"subject": "bob"}), local, auth
+            )
+        )
+        self.assertIsNone(
+            principal_from_local_access_token(
+                token.model_copy(update={"expires_at": int(time()) - 1}), local, auth
+            )
+        )
+        self.assertIsNone(
+            principal_from_access_token(token, server_config(Path("/tmp/state")), auth)
+        )
+
     def test_google_provider_uses_owner_only_encrypted_state(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             state_dir = Path(temporary) / "oauth-state"

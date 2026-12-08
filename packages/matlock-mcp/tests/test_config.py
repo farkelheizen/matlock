@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from matlock_mcp import MCPServerConfig, MCPTransportConfig, tool_selection
+from matlock_mcp import MCPLocalOAuthConfig, MCPServerConfig, MCPTransportConfig, tool_selection
 from matlock_mcp.config import ALL_TOOLS, DEFAULT_TOOLS
 
 
@@ -22,6 +22,40 @@ def config(**overrides: object) -> MCPServerConfig:
 
 
 class MCPConfigTests(unittest.TestCase):
+    def test_local_origin_and_listener_isolation(self) -> None:
+        local = MCPLocalOAuthConfig(
+            base_url="http://127.0.0.1:8082",
+            credential_file=Path("/tmp/accounts.json"),
+            state_dir=Path("/tmp/local-state"),
+            allowed_redirect_uris=("http://127.0.0.1:*/callback",),
+        )
+        self.assertIs(config(local_oauth=local).local_oauth, local)
+        with self.assertRaisesRegex(ValueError, "different ports"):
+            config(local_oauth=local, transport=MCPTransportConfig(port=8082))
+        with self.assertRaisesRegex(ValueError, "loopback listener origin"):
+            MCPLocalOAuthConfig(
+                base_url="http://attacker.example:8082",
+                credential_file=local.credential_file,
+                state_dir=local.state_dir,
+                allowed_redirect_uris=local.allowed_redirect_uris,
+            )
+
+    def test_disabled_google_request_limit_does_not_limit_local_listener(self) -> None:
+        local = MCPLocalOAuthConfig(
+            base_url="http://127.0.0.1:8082",
+            credential_file=Path("/tmp/accounts.json"),
+            state_dir=Path("/tmp/local-state"),
+            allowed_redirect_uris=("http://127.0.0.1:*/callback",),
+            transport=MCPTransportConfig(port=8082, max_request_bytes=16384),
+        )
+        selected = config(
+            google_enabled=False,
+            local_oauth=local,
+            transport=MCPTransportConfig(max_request_bytes=1024),
+            max_argument_bytes=8192,
+        )
+        self.assertEqual(selected.max_argument_bytes, 8192)
+
     def test_distinct_string_metadata_tool_is_allowed_and_enabled_by_default(self) -> None:
         tool_name = "get_distinct_metadata_strings"
         self.assertIn(tool_name, ALL_TOOLS)
