@@ -90,6 +90,18 @@ class MCPConfigTests(unittest.TestCase):
                 )
             )
 
+    def test_registration_only_redirects_must_be_exact_urls(self) -> None:
+        values = {
+            "base_url": "http://127.0.0.1:8082",
+            "credential_file": Path("/tmp/accounts.json"),
+            "state_dir": Path("/tmp/local-state"),
+            "allowed_redirect_uris": ("http://127.0.0.1:*/callback",),
+        }
+        self.assertEqual(MCPLocalOAuthConfig(**values).registration_only_redirect_uris, ())
+        for uri in ("http://127.0.0.1:*/callback", "https://*.example.test/callback", "not-a-url"):
+            with self.subTest(uri=uri), self.assertRaises(ValueError):
+                MCPLocalOAuthConfig(**values, registration_only_redirect_uris=(uri,))
+
     def test_semantic_and_vector_tool_prerequisites_are_checked(self) -> None:
         with self.assertRaisesRegex(ValueError, "embedding_space"):
             tool_selection(config(enabled_tools=frozenset({"vector_search"})))

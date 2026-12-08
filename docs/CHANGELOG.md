@@ -4,6 +4,8 @@
 
 - Add independently enabled local OAuth and Google MCP listeners, with shared
   authorization and interactive local account management.
+- Allow explicitly configured registration-only local OAuth redirect URIs
+  without authorizing redirects to them.
 
 ## 3.3.0 (pending release)
 

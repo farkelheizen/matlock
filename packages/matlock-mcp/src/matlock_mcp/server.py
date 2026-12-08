@@ -118,7 +118,11 @@ def _create_listener_servers(
         config,
         hooks,
         lambda: MCPLocalProvider(
-            local.base_url, local.credential_file, local.state_dir, local.allowed_redirect_uris
+            local.base_url,
+            local.credential_file,
+            local.state_dir,
+            local.allowed_redirect_uris,
+            registration_only_redirect_uris=local.registration_only_redirect_uris,
         ),
         limiter,
         local_listener=True,

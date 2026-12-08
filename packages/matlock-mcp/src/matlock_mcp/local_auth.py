@@ -44,6 +44,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .auth import _redirect_allowed
+from .config import _validate_registration_only_redirect_uris
 
 try:
     import fcntl
@@ -292,10 +293,21 @@ class _ProtocolGuard:
             params = QueryParams(body.decode("latin-1"))
         resource = params.get("resource")
         verifier = params.get("code_verifier")
+        # Reject registration-only redirects before the SDK can redirect an error to them.
         if (
             any(len(params.getlist(key)) != 1 for key in params.keys())
             or (resource is not None and not self.provider._resource_matches(resource))
             or (verifier is not None and not _VERIFIER.fullmatch(verifier))
+            or (
+                scope["path"] == "/authorize"
+                and self.provider.registration_only_redirect_uris
+                and (
+                    len(params.getlist("redirect_uri")) != 1
+                    or not _redirect_allowed(
+                        params["redirect_uri"], self.provider.allowed_redirect_uris
+                    )
+                )
+            )
         ):
             await Response(status_code=400)(scope, receive, send)
             return
@@ -323,6 +335,8 @@ class MCPLocalProvider(OAuthProvider):
         credential_file: Path,
         state_dir: Path,
         allowed_redirect_uris: tuple[str, ...],
+        *,
+        registration_only_redirect_uris: tuple[str, ...] = (),
     ) -> None:
         parsed = urlsplit(base_url)
         try:
@@ -348,6 +362,7 @@ class MCPLocalProvider(OAuthProvider):
             probe = uri.replace(":*", ":12345", 1) if "*" in uri else uri
             if ("*" in uri and probe == uri) or not _redirect_allowed(probe, (uri,)):
                 raise ValueError("Invalid redirect URI pattern")
+        _validate_registration_only_redirect_uris(registration_only_redirect_uris)
         _private_directory(Path(state_dir), create=True)
         _read_accounts(Path(credential_file))
         super().__init__(
@@ -357,6 +372,7 @@ class MCPLocalProvider(OAuthProvider):
         )
         self.credential_file = Path(credential_file)
         self.allowed_redirect_uris = allowed_redirect_uris
+        self.registration_only_redirect_uris = registration_only_redirect_uris
         self._origin = base_url.rstrip("/")
         self._hosts, self._origins = _local_host_and_origin_forms(base_url)
         self._clients: dict[str, OAuthClientInformationFull] = {}
@@ -403,7 +419,9 @@ class MCPLocalProvider(OAuthProvider):
         if not client_info.client_id:
             raise RegistrationError("invalid_client_metadata", "Client ID is required")
         if not client_info.redirect_uris or any(
-            not _redirect_allowed(str(uri), self.allowed_redirect_uris)
+            not _redirect_allowed(
+                str(uri), self.allowed_redirect_uris + self.registration_only_redirect_uris
+            )
             for uri in client_info.redirect_uris
         ):
             raise RegistrationError("invalid_redirect_uri", "Redirect URI is not allowed")

@@ -415,6 +415,7 @@ def load_config(
             "credential_file",
             "state_dir",
             "allowed_redirect_uris",
+            "registration_only_redirect_uris",
             "host",
             "port",
             "path",
@@ -549,6 +550,9 @@ def load_config(
                     "mcp.local.state_dir",
                 ),
                 allowed_redirect_uris=tuple(_string_list(local_table, "allowed_redirect_uris")),
+                registration_only_redirect_uris=tuple(
+                    _string_list(local_table, "registration_only_redirect_uris")
+                ),
                 transport=local_transport,
             )
         request_limits = []

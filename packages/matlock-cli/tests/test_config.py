@@ -183,6 +183,7 @@ class ConfigurationTests(unittest.TestCase):
             '[mcp]\nenabled = true\ngoogle_enabled = false\n'
             '[mcp.local]\nenabled = true\ncredential_file = "accounts.json"\n'
             'allowed_redirect_uris = ["http://127.0.0.1:*/callback"]\n'
+            'registration_only_redirect_uris = ["https://client.example.test/redirect"]\n'
         )
         selected = load_config(self.config_path, env={})
         assert selected.mcp is not None
@@ -190,6 +191,10 @@ class ConfigurationTests(unittest.TestCase):
         self.assertFalse(selected.mcp.google_enabled)
         self.assertIsNone(selected.auth.oidc)
         self.assertEqual(selected.mcp.local_oauth.base_url, "http://127.0.0.1:8082")
+        self.assertEqual(
+            selected.mcp.local_oauth.registration_only_redirect_uris,
+            ("https://client.example.test/redirect",),
+        )
         self.assertEqual(
             selected.mcp.local_oauth.credential_file, self.base.resolve() / "accounts.json"
         )

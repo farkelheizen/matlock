@@ -533,6 +533,102 @@ def test_default_http_port_accepts_normalized_host_origin_and_resource(
     asyncio.run(run())
 
 
+def test_registration_only_redirects_cannot_receive_authorization(
+    tmp_path: Path,
+) -> None:
+    default_provider = setup_provider(tmp_path)
+    hosted = "https://client.example.test/redirect"
+    provider = MCPLocalProvider(
+        BASE,
+        tmp_path / "accounts.json",
+        tmp_path / "state",
+        (CALLBACK,),
+        registration_only_redirect_uris=(hosted,),
+    )
+    app = Starlette(routes=provider.get_routes("/mcp"))
+
+    async def run() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=Starlette(routes=default_provider.get_routes("/mcp"))),
+            base_url=BASE,
+        ) as default_client:
+            assert (await register(default_client, hosted)).status_code == 400
+            default_id = (await register(default_client)).json()["client_id"]
+            default_authorization = await default_client.get(
+                "/authorize",
+                params={
+                    "client_id": default_id,
+                    "response_type": "code",
+                    "code_challenge": CHALLENGE,
+                    "code_challenge_method": "S256",
+                },
+            )
+            assert default_authorization.status_code == 302
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=BASE
+        ) as client:
+            registration = await client.post(
+                "/register",
+                json={
+                    "redirect_uris": [CALLBACK, hosted],
+                    "token_endpoint_auth_method": "none",
+                    "grant_types": ["authorization_code", "refresh_token"],
+                    "response_types": ["code"],
+                },
+            )
+            assert registration.status_code == 201
+            client_id = registration.json()["client_id"]
+            rejected = await begin(client, client_id, redirect_uri=hosted)
+            assert rejected.status_code == 400
+            assert "location" not in rejected.headers
+            assert not provider._pending
+            missing = await client.get(
+                "/authorize",
+                params={
+                    "client_id": client_id,
+                    "response_type": "code",
+                    "code_challenge": CHALLENGE,
+                    "code_challenge_method": "S256",
+                },
+            )
+            assert missing.status_code == 400
+            assert "location" not in missing.headers
+            duplicate = await client.get(
+                "/authorize",
+                params=[
+                    ("client_id", client_id),
+                    ("response_type", "code"),
+                    ("redirect_uri", CALLBACK),
+                    ("redirect_uri", hosted),
+                    ("code_challenge", CHALLENGE),
+                    ("code_challenge_method", "S256"),
+                ],
+            )
+            assert duplicate.status_code == 400
+            assert "location" not in duplicate.headers
+            unexpected = await register(client, "https://other.example.test/redirect")
+            assert unexpected.status_code == 400
+            hosted_only = await register(client, hosted)
+            assert hosted_only.status_code == 201
+            missing = await client.get(
+                "/authorize",
+                params={
+                    "client_id": hosted_only.json()["client_id"],
+                    "response_type": "code",
+                    "code_challenge": CHALLENGE,
+                    "code_challenge_method": "S256",
+                },
+            )
+            assert missing.status_code == 400
+            assert "location" not in missing.headers
+            authorization = await begin(client, client_id)
+            assert authorization.status_code == 302
+            code = code_from(await sign_in(client, authorization.headers["location"]))
+            assert (await exchange(client, client_id, code)).status_code == 200
+
+    asyncio.run(run())
+
+
 def test_authorization_code_cannot_be_exchanged_by_another_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -589,6 +685,7 @@ def test_local_listener_oauth_mcp_acl_and_google_isolation(tmp_path: Path) -> No
         state_dir=tmp_path / "local-state",
         allowed_redirect_uris=(CALLBACK,),
         transport=MCPTransportConfig(port=8765, max_request_bytes=4096),
+        registration_only_redirect_uris=("https://client.example.test/redirect",),
     )
     config = MCPServerConfig(
         base_url="https://mcp.example.test",
@@ -639,6 +736,14 @@ def test_local_listener_oauth_mcp_acl_and_google_isolation(tmp_path: Path) -> No
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url=BASE
             ) as client:
+                hosted = "https://client.example.test/redirect"
+                hosted_registration = await register(client, hosted)
+                assert hosted_registration.status_code == 201
+                denied_redirect = await begin(
+                    client, hosted_registration.json()["client_id"], redirect_uri=hosted
+                )
+                assert denied_redirect.status_code == 400
+                assert "location" not in denied_redirect.headers
                 client_id = (await register(client)).json()["client_id"]
                 authorization = await begin(client, client_id)
                 code = code_from(await sign_in(client, authorization.headers["location"]))
