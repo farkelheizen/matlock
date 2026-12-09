@@ -7,8 +7,10 @@ import re
 import shutil
 import subprocess
 import sys
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
+import pytest
 from matlock_cli import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,6 +123,39 @@ def test_simulated_mcp_demo() -> None:
     assert payload["total_count"] == 1
     assert payload["results"][0]["source_file"] == "comet.md"
     assert json.loads(lines[1]) == ["mcp-demo", "observatory"]
+
+
+def test_local_mcp_demo_requires_loopback_and_supported_auth() -> None:
+    demo_path = ROOT / "docs" / "demos" / "local_mcp_concurrency.py"
+    spec = spec_from_file_location("local_mcp_concurrency_demo", demo_path)
+    assert spec is not None and spec.loader is not None
+    demo = module_from_spec(spec)
+    spec.loader.exec_module(demo)
+
+    assert demo._is_loopback_host("localhost")
+    assert demo._is_loopback_host("127.0.0.1")
+    assert demo._is_loopback_host("::1")
+    assert not demo._is_loopback_host("0.0.0.0")
+    assert not demo._is_loopback_host("192.0.2.1")
+    assert demo._authentication_mode(google_enabled=True, bearer_enabled=False) == "OIDC-enabled"
+    assert demo._authentication_mode(google_enabled=False, bearer_enabled=True) == "bearer-only"
+    with pytest.raises(demo.DemoConfigurationError):
+        demo._authentication_mode(google_enabled=False, bearer_enabled=False)
+
+
+def test_local_mcp_demo_contains_no_machine_paths_or_credential_values() -> None:
+    artifacts = (
+        ROOT / "docs" / "demos" / "local_mcp_concurrency.py",
+        ROOT / "docs" / "demos" / "local-mcp-concurrency.md",
+    )
+    content = "\n".join(path.read_text() for path in artifacts)
+    assert "/Users/" not in content
+    assert "/Volumes/" not in content
+    assert "MATLOCK_" not in content
+    assert re.search(
+        r"(?im)^\s*(?:client[_ -]?secret|bearer[_ -]?token|password)\s*=\s*['\"]",
+        content,
+    ) is None
 
 
 def test_document_write_demos(tmp_path: Path) -> None:
