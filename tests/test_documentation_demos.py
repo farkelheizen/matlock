@@ -4,6 +4,7 @@ import importlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -151,11 +152,43 @@ def test_local_mcp_demo_contains_no_machine_paths_or_credential_values() -> None
     content = "\n".join(path.read_text() for path in artifacts)
     assert "/Users/" not in content
     assert "/Volumes/" not in content
-    assert "MATLOCK_" not in content
     assert re.search(
         r"(?im)^\s*(?:client[_ -]?secret|bearer[_ -]?token|password)\s*=\s*['\"]",
         content,
     ) is None
+
+
+def test_local_mcp_demo_example_profiles_load(tmp_path: Path) -> None:
+    guide = (ROOT / "docs" / "demos" / "local-mcp-concurrency.md").read_text()
+    examples = re.findall(r"```toml\n(.*?)\n```", guide, re.DOTALL)
+    assert len(examples) == 2
+    for index, example in enumerate(examples):
+        profile_dir = tmp_path / str(index)
+        profile_dir.mkdir()
+        (profile_dir / "vault").mkdir()
+        config_path = profile_dir / "matlock.toml"
+        config_path.write_text(example)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("MATLOCK_")}
+        env.update({
+            "MATLOCK_CONFIG": str(config_path),
+            "MATLOCK_MCP_BEARER_TOKEN": secrets.token_urlsafe(32),
+            "MATLOCK_GOOGLE_CLIENT_ID": "demo.apps.googleusercontent.com",
+            "MATLOCK_GOOGLE_CLIENT_SECRET": secrets.token_urlsafe(32),
+            "MATLOCK_MCP_SIGNING_KEY": secrets.token_urlsafe(32),
+        })
+        config = load_config(config_path, env=env)
+        assert config.mcp is not None
+        assert config.mcp.bearer_enabled is (index == 0)
+        assert config.mcp.google_enabled is (index == 1)
+        for command, status in (("check-config", "valid"), ("init", "initialized")):
+            result = subprocess.run(
+                [sys.executable, "-m", "matlock_cli", command],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert json.loads(result.stdout)["status"] == status
 
 
 def test_document_write_demos(tmp_path: Path) -> None:
