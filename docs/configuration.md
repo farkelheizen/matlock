@@ -3,8 +3,8 @@
 Matlock reads TOML, selected `MATLOCK_*` environment variables, and repeatable
 CLI `--set section.key=TOML_VALUE` overrides. Unknown keys, invalid types, and
 explicitly empty environment values are errors. Never place secrets in TOML
-or pass them with `--set`: Google client secret and MCP signing key are
-environment-only.
+or pass them with `--set`: Google client secret, MCP signing key, and the
+optional static MCP bearer token are environment-only.
 
 ## Precedence and paths
 
@@ -66,17 +66,106 @@ configurable and retains its existing default.
 | `[ingest]` | `reconciliation_interval = 300`, `file_attempts = 3`, `backoff_base = 1`, `backoff_cap = 30`, `coalesce_window = 0.2`, `queue_poll_interval = 0.5`; durations are seconds. |
 | `[ingest.chunking]` | `target_tokens = 400`, `max_tokens = 512`, `overlap_tokens = 50`; overlap must be smaller than target, and target no greater than maximum. |
 | `[embedding]` | `enabled = false`; optional `model_name`, `dimensions`, `max_input_tokens`, `cache_dir`, `space`. Defaults when enabled are `BAAI/bge-small-en-v1.5`, 384 dimensions, and 512 input tokens; default space is model name. |
-| `[auth]` | `trusted_local = false`; remote settings include `issuer`, `audience`, `discovery_url`, `jwks_uri`, `jwks_ttl_seconds`, `identity_ttl_seconds`, `policy_path`, and `rules`. First-release remote deployment supports Google. |
+| `[auth]` | `trusted_local = false`; remote settings include `issuer`, `audience`, `discovery_url`, `jwks_uri`, `jwks_ttl_seconds`, `identity_ttl_seconds`, `policy_path`, and `rules`. Google is the supported OIDC provider; MCP also supports an optional static bearer method. |
 | `[auth.users]` | Maps verified user names to arrays of roles. |
 | `[scan]` | `enabled = false`, `disclosure_enabled = false`, `scanner_identity`, `scanner_version`, `max_content_bytes = 1048576`, `batch_size = 100`; optional `prompt`, `prompt_file`, `auditor`, hooks, heuristic rules, and attribute hooks. |
 | `[vault.policy]` | `freshness_max_bytes = 67108864`, `freshness_max_files = 10000`, and `attribute_filter_allowlist`. |
-| `[mcp]` | `enabled = false`; `base_url`, `google_client_id`, `allowed_emails`, `allowed_redirect_uris`, `state_dir`, `enabled_tools`, `rate_limit_per_minute`, `max_argument_bytes`, and `name`. |
-| `[mcp.transport]` | `host = "127.0.0.1"`, `port = 8081`, `path = "/mcp"`, `max_request_bytes = 8388608`. Host must be a loopback IP. |
+| `[mcp]` | `enabled = false`; `google_enabled = true`, `bearer_enabled = false`; `bearer_username`, `bearer_token_env = "MATLOCK_MCP_BEARER_TOKEN"`, and `allow_bearer_http = false`; Google settings include `base_url`, `google_client_id`, `allowed_emails`, `allowed_redirect_uris`, and `state_dir`; also `enabled_tools`, `rate_limit_per_minute`, `max_argument_bytes`, and `name`. |
+| `[mcp.transport]` | `host = "127.0.0.1"`, `port = 8081`, `path = "/mcp"`, `max_request_bytes = 8388608`; optional paired `tls_certfile` and `tls_keyfile` paths enable native TLS. Host must be a loopback IP. |
 
 The default MCP tool set includes `put_document_metadata` and
 `put_document_body`. Explicit `enabled_tools` lists do not gain additional
 tools automatically; include either name deliberately and configure suitable
 ACLs before exposing writes. See the [MCP tool reference](packages/matlock-mcp.md#document-writes).
+
+## Optional static bearer authentication
+
+Google remains enabled by default, so existing Google-only configurations
+continue to work unchanged. Set `bearer_enabled = true` to add a static bearer
+credential alongside Google, or set both `google_enabled = false` and
+`bearer_enabled = true` for bearer-only operation. At least one method must be
+enabled. Combined mode still requires the existing Google configuration and
+also requires the bearer settings below.
+
+Bearer authentication maps every holder of the token to one configured
+`[auth.users]` identity. That identity's roles and the existing `[auth.rules]`
+ACLs decide access; the token does not carry client-selected usernames or
+roles. The username must already be mapped, and removing that mapping causes
+subsequent bearer requests to fail authorization. The per-user rate limit is
+shared with Google calls for the same mapped user.
+
+Example bearer-only settings (add the ordinary `[vault]`, `[database]`,
+`[state]`, and ACL settings required by your installation):
+
+```toml
+[auth]
+trusted_local = false
+
+[auth.users]
+"reader@example.test" = ["reader"]
+
+[[auth.rules]]
+subject = "role:reader"
+actions = ["search", "read"]
+effect = "allow"
+
+[mcp]
+enabled = true
+google_enabled = false
+bearer_enabled = true
+bearer_username = "reader@example.test"
+base_url = "https://matlock.example.test"
+enabled_tools = ["metadata_search", "full_text_search", "get_document"]
+
+[mcp.transport]
+host = "127.0.0.1"
+port = 8081
+path = "/mcp"
+tls_certfile = "/etc/matlock/tls/fullchain.pem"
+tls_keyfile = "/etc/matlock/tls/private-key.pem"
+```
+
+Provide a high-entropy token (at least 32 random bytes; for example, generate
+one with `openssl rand -hex 32`) through the environment variable named by
+`bearer_token_env`, which defaults to `MATLOCK_MCP_BEARER_TOKEN`. Keep it in a
+secret manager or service environment, never TOML, `--set`, command history,
+logs, or source control. The token is validated and only its SHA-256 digest is
+retained by the application; values shorter than 32 bytes are rejected, and
+the secret remains available to the process environment. Rotate it by updating
+the secret and client header together, then
+restarting the service; the previous token is no longer accepted after restart.
+Restarting terminates active MCP sessions but cannot undo operations that have
+already completed.
+
+Bearer-only mode uses a static credential, not an OAuth login flow. It
+publishes no OAuth/protected-resource discovery metadata, so configure the MCP
+client to send `Authorization: Bearer <token>` directly; clients that require
+OAuth discovery are not compatible with bearer-only mode. Combined mode keeps
+Google's OAuth discovery/login support and also accepts the bearer header.
+Neither mode changes which tools are enabled or the ACL checks.
+
+For VS Code Copilot HTTP server configuration, use an environment reference
+rather than a literal token, for example:
+
+```json
+"headers": {
+  "Authorization": "Bearer ${MATLOCK_MCP_BEARER_TOKEN}"
+}
+```
+
+The variable must be available to the process running the connecting Copilot
+client; the Matlock server's environment is not forwarded to the client.
+Editor input prompts or SecretStorage values are not automatically available
+to native Copilot HTTP headers. Choose a credential mechanism supported by the
+client, and do not commit a real token in workspace configuration.
+
+Bearer credentials require native TLS on the loopback listener unless
+`allow_bearer_http = true` is explicitly set. Native TLS requires both
+certificate and key paths; the pair is validated at startup and the peer
+connecting to the loopback origin must verify a certificate valid for its
+origin hostname. The listener remains loopback-only. The HTTP opt-in is for a
+deliberately trusted local origin hop only: public HTTPS at a tunnel does not
+encrypt a separate plain-HTTP hop from the tunnel connector to Matlock.
 
 `scan.enabled` is parsed, but is not consulted when dispatching `matlock scan`
 or enabling disclosure in the current implementation. The command runs a scan;
@@ -111,9 +200,10 @@ are validated at startup. Hooks are trusted code. Scan prompts must contain
 | `MATLOCK_MCP_BASE_URL`, `MATLOCK_MCP_STATE_DIR` | Public HTTPS origin and OAuth state directory. |
 | `MATLOCK_MCP_ALLOWED_REDIRECT_URIS`, `MATLOCK_MCP_ENABLED_TOOLS`, `MATLOCK_GOOGLE_ALLOWED_EMAILS` | Comma-separated lists. |
 | `MATLOCK_MCP_RATE_LIMIT_PER_MINUTE` | Positive per-minute limit. |
+| `MATLOCK_MCP_BEARER_TOKEN` | Default secret environment variable for the static bearer credential; override its name with `mcp.bearer_token_env`. |
 | `MATLOCK_MCP_DIAGNOSTIC_REDIRECTS` | Set to `1` to log rejected redirect origins and paths for troubleshooting; `0` or unset disables it. See the deployment guide's privacy warning. |
 | `MATLOCK_GOOGLE_CLIENT_ID` | Google OAuth client ID. |
-| `MATLOCK_GOOGLE_CLIENT_SECRET`, `MATLOCK_MCP_SIGNING_KEY` | Required secrets for remote MCP; signing key must be at least 32 characters. |
+| `MATLOCK_GOOGLE_CLIENT_SECRET`, `MATLOCK_MCP_SIGNING_KEY` | Required secrets when Google authentication is enabled; signing key must be at least 32 characters. |
 | `MATLOCK_FILE_ACL_POLICY_PATH` | Separate TOML ACL rules file. |
 | `MATLOCK_INDEX_VAULT_ATTESTED` | Explicit confirmation for a verified unbound legacy index; never bypasses ID validation. |
 

@@ -4,15 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-ingest"
-version = "3.3.0"
+version = "3.4.0"
 description = "Shared one-shot and continuous indexing pipeline for Matlock 3"
 requires-python = ">=3.11"
 dependencies = [
-    "matlock-db==3.3.0",
-    "matlock-fs==3.3.0",
-    "matlock-history==3.3.0",
-    "matlock-models==3.3.0",
-    "matlock-text==3.3.0",
+    "matlock-db==3.4.0",
+    "matlock-fs==3.4.0",
+    "matlock-history==3.4.0",
+    "matlock-models==3.4.0",
+    "matlock-text==3.4.0",
     "watchdog>=6,<7",
 ]
 

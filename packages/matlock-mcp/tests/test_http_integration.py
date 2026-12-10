@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import tempfile
@@ -17,14 +18,22 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.auth import AccessToken
-from matlock_auth import AuthService, OIDCConfig, OIDCVerifier, PrincipalResolver
+from matlock_auth import (
+    ACLRule,
+    AuthService,
+    OIDCConfig,
+    OIDCVerifier,
+    PrincipalResolver,
+    RuleEffect,
+)
 from matlock_db import DatabaseConfig, initialize_repository
 from matlock_fs import VaultFS
+from matlock_mcp.auth import MCPBearerProvider, MCPGoogleProvider
 from matlock_mcp.config import MCPServerConfig, ToolSelection
 from matlock_mcp.controls import AccessEvents, CallControls, RollingLimiter
 from matlock_mcp.registration import register_tools
 from matlock_mcp.transport import RequestSizeLimit
-from matlock_models import Principal
+from matlock_models import Action, Principal
 from matlock_vault import VaultService
 from mcp.types import TextContent
 from starlette.middleware import Middleware
@@ -283,6 +292,236 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
 
         asyncio.run(call_without_identity())
         vault.search.assert_not_called()
+
+    def test_bearer_http_authenticates_and_authorizes_at_the_http_boundary(self) -> None:
+        token_value = "test_token-0.123456789012345678901234567890"
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root = Path(temp)
+            vault_root = root / "vault"
+            vault_root.mkdir()
+            repository = initialize_repository(DatabaseConfig(root / "index.sqlite3", "test"))
+            filesystem = VaultFS(vault_root)
+            stack.callback(filesystem.close)
+            stack.callback(repository.close)
+            allow = ACLRule(
+                "role:reader",
+                frozenset({Action.SEARCH, Action.READ}),
+                RuleEffect.ALLOW,
+            )
+            auth = AuthService(
+                None,
+                PrincipalResolver({"alice@example.test": {"reader"}}),
+                (allow,),
+            )
+            vault = VaultService(
+                repository,
+                filesystem,
+                "a" * 64,
+                auth,
+            )
+            config = MCPServerConfig(
+                base_url="http://127.0.0.1:8081",
+                google_enabled=False,
+                bearer_enabled=True,
+                bearer_username="alice@example.test",
+                bearer_token_digest=hashlib.sha256(token_value.encode("ascii")).digest(),
+                allow_bearer_http=True,
+                enabled_tools=frozenset({"metadata_search", "get_document"}),
+            )
+            events = io.StringIO()
+            server = FastMCP(
+                "bearer-http-test",
+                auth=MCPBearerProvider(config),
+                tasks=False,
+            )
+            server.add_middleware(
+                CallControls(
+                    server,
+                    auth,
+                    config,
+                    RollingLimiter(10),
+                    events=AccessEvents(events),
+                )
+            )
+            register_tools(server, vault, ToolSelection(config.enabled_tools), auth)
+            app = server.http_app(
+                middleware=[
+                    Middleware(RequestSizeLimit, max_bytes=config.transport.max_request_bytes)
+                ]
+            )
+
+            def client_factory(
+                headers: Mapping[str, str] | None = None,
+                timeout: httpx.Timeout | None = None,
+                auth: httpx.Auth | None = None,
+                **kwargs: Any,
+            ) -> httpx.AsyncClient:
+                return httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://matlock.test",
+                    headers=headers,
+                    timeout=timeout,
+                    auth=auth,
+                    **kwargs,
+                )
+
+            async def exercise() -> None:
+                async with app.router.lifespan_context(app):
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app),
+                        base_url="http://matlock.test",
+                    ) as raw_client:
+                        self.assertEqual((await raw_client.get("/mcp")).status_code, 401)
+                        self.assertEqual(
+                            (
+                                await raw_client.get(
+                                    "/mcp",
+                                    headers={"Authorization": "Bearer invalid"},
+                                )
+                            ).status_code,
+                            401,
+                        )
+                        self.assertEqual(
+                            (
+                                await raw_client.get(
+                                    "/mcp",
+                                    headers={"Authorization": "Bearer malformed token"},
+                                )
+                            ).status_code,
+                            401,
+                        )
+                        self.assertEqual(
+                            (
+                                await raw_client.get(
+                                    "/mcp",
+                                    headers=[("Authorization", f"Bearer {token_value}")] * 2,
+                                )
+                            ).status_code,
+                            400,
+                        )
+                        self.assertEqual(
+                            (
+                                await raw_client.get(
+                                    "/mcp",
+                                    headers={"Authorization": f"Bearer {'x' * 4097}"},
+                                )
+                            ).status_code,
+                            401,
+                        )
+                        self.assertEqual(
+                            (
+                                await raw_client.get(
+                                    "/mcp",
+                                    headers={"Authorization": "x" * 8193},
+                                )
+                            ).status_code,
+                            431,
+                        )
+                        self.assertEqual(
+                            (
+                                await raw_client.get(
+                                    "/.well-known/oauth-protected-resource/mcp"
+                                )
+                            ).status_code,
+                            404,
+                        )
+                        self.assertEqual(
+                            (await raw_client.get("/.well-known/oauth-authorization-server"))
+                            .status_code,
+                            404,
+                        )
+
+                    transport = StreamableHttpTransport(
+                        "http://matlock.test/mcp",
+                        headers={"Authorization": f"Bearer {token_value}"},
+                        httpx_client_factory=client_factory,
+                    )
+                    async with Client(transport) as client:
+                        tools = await client.list_tools()
+                        self.assertIn("metadata_search", {tool.name for tool in tools})
+                        self.assertIn("get_document", {tool.name for tool in tools})
+                        result = await client.call_tool("metadata_search", {})
+                        self.assertFalse(result.is_error)
+                        success_event = json.loads(events.getvalue().splitlines()[-1])
+                        self.assertEqual(success_event["auth_method"], "bearer")
+                        self.assertEqual(success_event["user_name"], "alice@example.test")
+                        self.assertNotIn(token_value, events.getvalue())
+
+                        auth.replace_policy(())
+                        with self.assertRaisesRegex(ToolError, "internal_error"):
+                            await client.call_tool("get_document", {"path": "private.md"})
+                        self.assertEqual(
+                            json.loads(events.getvalue().splitlines()[-1])["outcome"],
+                            "internal_error",
+                        )
+
+                        auth.replace_policy((allow,))
+                        auth.replace_principal_mappings({})
+                        with self.assertRaisesRegex(ToolError, "unauthenticated"):
+                            await client.call_tool("metadata_search", {})
+                        self.assertEqual(
+                            json.loads(events.getvalue().splitlines()[-1])["outcome"],
+                            "unauthenticated",
+                        )
+
+            asyncio.run(exercise())
+
+    def test_combined_google_provider_accepts_bearer_http_calls(self) -> None:
+        token_value = "combined_token-0123456789abcdefg"
+        with tempfile.TemporaryDirectory() as temporary:
+            config = MCPServerConfig(
+                base_url="https://mcp.example.test",
+                google_client_id="fictional-client",
+                google_client_secret="fictional-secret",
+                signing_key="s" * 40,
+                allowed_emails=frozenset({"alice@example.test"}),
+                allowed_redirect_uris=("http://localhost:*/callback",),
+                state_dir=Path(temporary) / "oauth-state",
+                bearer_enabled=True,
+                bearer_username="alice@example.test",
+                bearer_token_digest=hashlib.sha256(token_value.encode("ascii")).digest(),
+                allow_bearer_http=True,
+            )
+            server = FastMCP(
+                "combined-bearer-http-test",
+                auth=MCPGoogleProvider(config),
+                tasks=False,
+            )
+
+            @server.tool()
+            def ping() -> str:
+                return "pong"
+
+            app = server.http_app()
+
+            def client_factory(
+                headers: Mapping[str, str] | None = None,
+                timeout: httpx.Timeout | None = None,
+                auth: httpx.Auth | None = None,
+                **kwargs: Any,
+            ) -> httpx.AsyncClient:
+                return httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://matlock.test",
+                    headers=headers,
+                    timeout=timeout,
+                    auth=auth,
+                    **kwargs,
+                )
+
+            async def exercise() -> None:
+                async with app.router.lifespan_context(app):
+                    transport = StreamableHttpTransport(
+                        "http://matlock.test/mcp",
+                        headers={"Authorization": f"Bearer {token_value}"},
+                        httpx_client_factory=client_factory,
+                    )
+                    async with Client(transport) as client:
+                        result = await client.call_tool("ping", {})
+                        self.assertFalse(result.is_error)
+                        self.assertEqual(result.content[0].text, "pong")
+
+            asyncio.run(exercise())
 
 
 if __name__ == "__main__":

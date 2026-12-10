@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from matlock_cli import (
@@ -10,6 +13,7 @@ from matlock_cli import (
     parse_cli_overrides,
     resolve_config_path,
 )
+from matlock_cli.cli import _write_json
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -25,6 +29,16 @@ class ConfigurationTests(unittest.TestCase):
 
     def write_config(self, content: str) -> None:
         self.config_path.write_text(content, encoding="utf-8")
+
+    def bearer_config(self, *, extra_mcp: str = "", base_url: str = "http://127.0.0.1:8081") -> str:
+        return (
+            f'[vault]\nroot = "{self.vault}"\nvault_id = "test-vault"\n'
+            "[auth]\ntrusted_local = false\n"
+            '[auth.users]\n"alice@example.test" = ["reader"]\n'
+            "[mcp]\nenabled = true\ngoogle_enabled = false\nbearer_enabled = true\n"
+            'bearer_username = "alice@example.test"\nallow_bearer_http = true\n'
+            f'base_url = "{base_url}"\n{extra_mcp}'
+        )
 
     def test_config_path_precedence_and_relative_resolution(self) -> None:
         cwd = self.base / "working"
@@ -175,6 +189,89 @@ class ConfigurationTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ConfigurationError, "Unknown key"):
             load_config(self.config_path, env={})
+
+    def test_bearer_only_config_needs_no_google_credentials_and_hides_digest(self) -> None:
+        token = "test_token-0.123456789012345678901234567890"
+        self.write_config(self.bearer_config())
+        config = load_config(
+            self.config_path,
+            env={"MATLOCK_MCP_BEARER_TOKEN": token},
+        )
+        self.assertIsNone(config.auth.oidc)
+        assert config.mcp is not None
+        self.assertFalse(config.mcp.google_enabled)
+        self.assertTrue(config.mcp.bearer_enabled)
+        self.assertEqual(config.mcp.bearer_username, "alice@example.test")
+        self.assertEqual(config.mcp.bearer_token_digest, hashlib.sha256(token.encode()).digest())
+        self.assertNotIn(token, repr(config.mcp))
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            _write_json(config.mcp)
+        self.assertNotIn("bearer_token_digest", output.getvalue())
+        self.assertNotIn(token, output.getvalue())
+
+    def test_existing_google_configuration_defaults_to_google_only(self) -> None:
+        self.write_config(
+            f'[vault]\nroot = "{self.vault}"\nvault_id = "test-vault"\n'
+            "[auth]\ntrusted_local = false\n"
+            '[auth.users]\n"alice@example.test" = ["reader"]\n'
+            "[mcp]\nenabled = true\nbase_url = \"https://mcp.example.test\"\n"
+            'google_client_id = "client.apps.googleusercontent.com"\n'
+            'allowed_emails = ["alice@example.test"]\n'
+            'allowed_redirect_uris = ["https://client.example.test/callback"]\n'
+        )
+        config = load_config(
+            self.config_path,
+            env={
+                "MATLOCK_GOOGLE_CLIENT_SECRET": "fictional-client-secret",
+                "MATLOCK_MCP_SIGNING_KEY": "s" * 40,
+            },
+        )
+        assert config.mcp is not None
+        self.assertTrue(config.mcp.google_enabled)
+        self.assertFalse(config.mcp.bearer_enabled)
+        self.assertIsNotNone(config.auth.oidc)
+
+    def test_bearer_config_fails_closed_for_missing_mapping_or_secret(self) -> None:
+        self.write_config(self.bearer_config())
+        with self.assertRaisesRegex(ConfigurationError, "environment variable"):
+            load_config(self.config_path, env={})
+        with self.assertRaises(ConfigurationError) as raised:
+            load_config(
+                self.config_path,
+                env={"MATLOCK_MCP_BEARER_TOKEN": "invalid token with spaces"},
+            )
+        self.assertNotIn("invalid token with spaces", str(raised.exception))
+        for token in ("", "x" * 4097, "non-ascii-\u2603"):
+            with self.subTest(token_length=len(token)), self.assertRaises(
+                ConfigurationError
+            ):
+                load_config(self.config_path, env={"MATLOCK_MCP_BEARER_TOKEN": token})
+
+        self.write_config(
+            self.bearer_config().replace(
+                'bearer_username = "alice@example.test"',
+                'bearer_username = "nobody@example.test"',
+            )
+        )
+        with self.assertRaisesRegex(ConfigurationError, "configured \\[auth.users\\]"):
+            load_config(
+                self.config_path,
+                env={"MATLOCK_MCP_BEARER_TOKEN": "test_token-0.123456789012345678901234567890"},
+            )
+
+    def test_bearer_secret_cannot_be_supplied_in_toml_and_google_default_remains_secure(
+        self,
+    ) -> None:
+        self.write_config(
+            self.bearer_config(extra_mcp='bearer_token = "do-not-accept-this"\n')
+        )
+        with self.assertRaisesRegex(ConfigurationError, "environment variables"):
+            load_config(
+                self.config_path,
+                env={"MATLOCK_MCP_BEARER_TOKEN": "test_token-0.123456789012345678901234567890"},
+            )
 
 
 if __name__ == "__main__":

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 3.4.0 (pending release)
+
+- Add optional static MCP bearer authentication for bearer-only and combined Google/bearer deployments, with mapped-user authorization, method auditing, loopback TLS, explicit HTTP opt-in, and enforcement of the documented 32-byte token minimum.
+- Add a local MCP and concurrent-ingestion demo with fictional bearer-only and OIDC profile examples.
+
 ## 3.3.0 (pending release)
 
 - Add client-facing MCP tool descriptions, argument guidance, and advisory read/write annotations.

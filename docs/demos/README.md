@@ -12,6 +12,7 @@ workspace first as described in the [quickstart](../quickstart.md).
 | [Document writes](document-writes.md) | Local user and developer: version-checked metadata and body writes over CLI and simulated MCP. | Installed dependencies; copied or temporary fictional vault, no credentials. |
 | [Search modes](search-modes.md) | Local user: compare FTS and metadata filters. | Completed quickstart; optional vector modes are separate. |
 | [Local MCP simulation](local-mcp-simulation.md) | Developer: inspect an in-process tool call and result. | Installed dependencies; simulated principal, no service. |
+| [Local MCP and concurrent ingestion](local-mcp-concurrency.md) | Local operator: run an authenticated MCP server beside continuous indexing, with OIDC or bearer-only auth. | `kch`, `dsec`, `evar`, and an externally selected disposable local profile. |
 | [Semantic search](semantic-search.md) | Developer: try optional model-backed search. | Embedding extra and model/tokenizer download or pre-existing caches. |
 | [Gemini acceptance](gemini-cloudflare-oidc-acceptance.md) | Operator: validate a real remote deployment. | Gemini GUI, Cloudflare Tunnel, Google OAuth credentials and configured access. |
 

@@ -82,6 +82,30 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(InvalidToken, "expired"):
             self.auth.resolve_verified_identity(expired)
 
+    def test_verified_identity_requires_a_current_user_mapping(self) -> None:
+        identity = VerifiedIdentity(
+            "https://accounts.google.com",
+            "alice@example.com",
+            datetime.now(UTC) + timedelta(minutes=1),
+        )
+        self.auth.replace_principal_mappings({"alice@example.com": {"reader"}})
+        self.assertEqual(self.auth.resolve_verified_identity(identity).roles, frozenset({"reader"}))
+
+        self.auth.replace_principal_mappings({})
+        with self.assertRaisesRegex(InvalidToken, "no configured user mapping"):
+            self.auth.resolve_verified_identity(identity)
+
+    def test_auth_service_without_oidc_still_resolves_verified_static_identity(self) -> None:
+        auth = AuthService(None, PrincipalResolver({"alice@example.com": {"reader"}}))
+        identity = VerifiedIdentity(
+            "urn:matlock:mcp:bearer",
+            "alice@example.com",
+            datetime.now(UTC) + timedelta(minutes=1),
+        )
+        self.assertEqual(auth.resolve_verified_identity(identity).roles, frozenset({"reader"}))
+        with self.assertRaisesRegex(InvalidToken, "not configured"):
+            auth.authenticate_bearer("token")
+
     def test_scope_predicates_use_path_boundaries_and_resource_metadata(self) -> None:
         self.auth.replace_policy(
             (

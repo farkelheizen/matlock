@@ -80,6 +80,79 @@ the defaults are 8 MiB and 60 calls/minute. Forwarded headers do not establish
 identity, and the server disables proxy-header trust. Google is the initial
 provider scope; do not assume other OIDC providers are supported as deployments.
 
+## Optional static bearer token
+
+The existing example above remains Google-only. For bearer-only mode, use a
+mapped user and ACL as usual, then add these settings; no Google client
+credentials or OIDC configuration are needed:
+
+```toml
+[mcp]
+enabled = true
+google_enabled = false
+bearer_enabled = true
+bearer_username = "reader@example.test"
+base_url = "https://matlock.example.test"
+enabled_tools = ["metadata_search", "full_text_search", "get_document"]
+
+[mcp.transport]
+host = "127.0.0.1"
+port = 8081
+path = "/mcp"
+tls_certfile = "/etc/matlock/tls/fullchain.pem"
+tls_keyfile = "/etc/matlock/tls/private-key.pem"
+```
+
+The selected `bearer_username` must exist in `[auth.users]`. Every holder of
+the token receives that identity's roles and is subject to the same ACLs,
+enabled tools, and per-user rate limit. Keep the existing `base_url` as the
+public HTTPS origin. Native TLS requires a matching certificate/key pair; the
+peer connecting to the loopback origin (such as the tunnel connector) must
+verify the certificate against its origin hostname.
+
+Generate a high-entropy token (at least 32 random bytes, for example
+`openssl rand -hex 32`) and provide it only through a secret manager or the
+service environment as `MATLOCK_MCP_BEARER_TOKEN`. Do not put it in TOML,
+command-line arguments, shell history, URLs, logs, or repository files. If
+`bearer_token_env` names a different environment variable, provide the token
+under that name instead. Matlock rejects tokens shorter than 32 bytes. The
+MCP client must send `Authorization: Bearer <token>` directly. Bearer-only
+mode intentionally publishes no OAuth/protected-resource discovery metadata,
+so clients that require OAuth discovery cannot use this mode.
+
+For VS Code Copilot HTTP server configuration, use an environment reference
+instead of storing the token in the configuration:
+
+```json
+"headers": {
+  "Authorization": "Bearer ${MATLOCK_MCP_BEARER_TOKEN}"
+}
+```
+
+That variable must be available to the process running the connecting Copilot
+client; the server's environment is not forwarded to VS Code. Native Copilot
+HTTP headers do not automatically receive values from editor input prompts or
+SecretStorage. Use a credential mechanism supported by your client and do not
+commit a real token.
+
+To run both methods, leave `google_enabled` enabled (the default), set
+`bearer_enabled = true`, and configure `bearer_username` plus the bearer token
+environment variable. The Google client ID, secret, signing key, and allowed
+redirects remain required for Google login; bearer callers use the direct
+Authorization header. Existing Google-only deployments need no new settings.
+
+When native TLS is not configured, `allow_bearer_http = true` is an explicit
+opt-in to a trusted loopback HTTP origin hop. The server still binds only to a
+loopback IP. Public HTTPS at Cloudflare does not encrypt a separate
+plain-HTTP connector-to-origin hop; use native TLS and the tunnel connector's
+origin-certificate verification when that hop is not fully trusted.
+
+Rotate the token by updating the secret and client header together, then
+restarting Matlock; the previous token is no longer accepted after restart.
+Removing the mapped user's `[auth.users]` entry also makes subsequent bearer
+requests fail authorization. Tool-call audit events record the mapped username,
+the authentication method, and the outcome, never the token.
+
 OAuth client registration HTTP failures produce a JSON event on standard error with
 the HTTP status and a fixed error category. The event excludes redirect URIs,
 request bodies, credentials, and provider error descriptions. An
