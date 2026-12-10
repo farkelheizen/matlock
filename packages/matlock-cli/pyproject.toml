@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "matlock-cli"
+version = "3.4.0"
+description = "Unified Matlock 3 command-line interface and composition root"
+requires-python = ">=3.11"
+dependencies = [
+    "matlock-auth==3.4.0",
+    "matlock-db==3.4.0",
+    "matlock-fs==3.4.0",
+    "matlock-history==3.4.0",
+    "matlock-ingest==3.4.0",
+    "matlock-mcp==3.4.0",
+    "matlock-models==3.4.0",
+    "matlock-scan==3.4.0",
+    "matlock-text==3.4.0",
+    "matlock-vault==3.4.0",
+]
+
+[project.optional-dependencies]
+embedding = ["matlock-text[embedding]==3.4.0"]
+
+[project.scripts]
+matlock = "matlock_cli.cli:main"
+
+[tool.uv.sources]
+matlock-auth = { workspace = true }
+matlock-db = { workspace = true }
+matlock-fs = { workspace = true }
+matlock-history = { workspace = true }
+matlock-ingest = { workspace = true }
+matlock-mcp = { workspace = true }
+matlock-models = { workspace = true }
+matlock-scan = { workspace = true }
+matlock-text = { workspace = true }
+matlock-vault = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/matlock_cli"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/matlock_cli/py.typed" = "matlock_cli/py.typed"

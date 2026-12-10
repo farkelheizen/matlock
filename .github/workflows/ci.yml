@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked --all-packages
+      - run: uv run --locked --all-packages ruff check .
+      - run: uv run --locked --all-packages mypy --strict packages/*/src packages/matlock-cli/tests
+      - run: uv run --locked --all-packages pytest --import-mode=importlib
+      - run: uv build --all-packages --out-dir release-dist
+      - run: uv run --locked python scripts/check-release-artifacts.py release-dist

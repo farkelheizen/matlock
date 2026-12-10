@@ -1,0 +1,9 @@
+[vault]
+root = "vault"
+vault_id = "fictional-observatory"
+
+[database]
+path = "index.sqlite3"
+
+[auth]
+trusted_local = true

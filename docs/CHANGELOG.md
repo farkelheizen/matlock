@@ -1,68 +1,53 @@
 # Changelog
 
-Notable project changes are recorded here. Entries under **Unreleased** have
-not necessarily been published as a release.
-
 ## Unreleased
 
-### Changed
+## 3.4.0 (pending release)
 
-- Renamed the Google OIDC example environment variables to use the `MATLOCK_`
-  prefix.
-- Rebranded the distribution and application as Matlock 2.0.0, with one
-  `matlock` command and `python -m matlock` entrypoint.
-- Consolidated ingestion and audit under `matlock ingest|watch` and
-  `matlock audit`; removed the old command, module, and hook compatibility
-  shims.
-- Moved the default configuration and database locations to `matlock.toml`
-  and `.matlock/`; existing files and databases are not migrated automatically.
-- Renamed the import packages to `matlock_ingest`, `matlock_audit`,
-  `matlock_mcp`, and `matlock_index`.
-- Constrained MCP support to optional host-composable tools and policies, with
-  minimal local stdio and Google-authenticated HTTP examples, not a
-  Matlock-operated service.
+- Add optional static MCP bearer authentication for bearer-only and combined Google/bearer deployments, with mapped-user authorization, method auditing, loopback TLS, explicit HTTP opt-in, and enforcement of the documented 32-byte token minimum.
+- Add a local MCP and concurrent-ingestion demo with fictional bearer-only and OIDC profile examples.
 
-### Fixed
+## 3.3.0 (pending release)
 
-- Ingest hook modules placed next to the config file are now importable, matching audit hooks.
+- Add client-facing MCP tool descriptions, argument guidance, and advisory read/write annotations.
+- Report the installed `matlock-mcp` package version in MCP `serverInfo`.
 
-### Added
+## 3.2.0 (pending release)
 
-- Added the Apache 2.0 license and a private security reporting policy.
-- Added a `dsec` manifest for the Google OIDC MCP example that maps required
-  `MATLOCK_*` variables to non-secret and secret declarations.
-- Shared `[ingest]` and `[audit]` configuration sections.
-- Optional `audit` and `audit-llm` extras, keeping audit and local-LLM
-  dependencies out of ingestion-only use.
-- A shared `matlock_index` SQLite schema and connection contract for ingestion,
-  audit, and read-only MCP consumers.
-- A local two-layer (detect-secrets and local LLM) content audit that records
-  findings in `content_attributes`, with a configurable prompt, size limits,
-  and six hooks. The default LLM is the ungated
-  `Qwen/Qwen2.5-1.5B-Instruct`.
-- `SecretScanPolicy`, an MCP search policy that hides content the secret scanner flagged, left unscanned, or skipped as oversize.
-- `matlock audit reset` removes stored audit results so content is scanned again.
-- `scan-file --fail-above N` exits with status 1 when the risk score is above N.
-- A GitHub Actions workflow that runs the test suite.
-- `matlock audit scan-file` scans one file or standard input and prints the
-  result as JSON.
-- A secret scanner example that uses every scanner hook and a custom prompt.
-- Content-addressed document bodies, chunk hashes, and a JSON attribute store.
-- Optional MCP attribute filtering and host-provided query and visibility policies.
-- Optional modular FastMCP search tools and a minimal embedded example host.
-- A Google OIDC HTTP example host that demonstrates allowlisting and search
-  policy hooks.
-- Database schema, Python internals, and runnable metadata, FTS, and vector
-  query examples.
-- Expanded setup, configuration, operations, and example documentation.
-- A small fictional second-brain example for a self-contained ingestion demo.
-- An example hook that fills missing or null project identifiers from file paths.
+- Add version-checked metadata and body writes as MCP tools and trusted-local CLI commands.
+- Attribute new CLI mutations to the `cli` history source; older binaries may not read those records.
 
-## 0.1.0
+## 3.1.0 (pending release)
 
-### Added
+- Add case-sensitive path-pattern filters to MCP and CLI searches.
+- Add an MCP caller guide for path filtering.
 
-- Python CLI for one-shot Markdown ingestion and filesystem watching.
-- SQLite persistence with JSON metadata, FTS5, and `sqlite-vec` embeddings.
-- YAML frontmatter parsing, metadata hooks, and configurable chunking.
-- File hashing, incremental ingestion, reconciliation, and persistent errors.
+## 3.0.0 (pending release)
+
+- Report invalid MCP tool input as `invalid_argument` instead of `internal_error`.
+- Avoid repeatedly loading and validating document bodies for each vector-search chunk.
+- Avoid repeatedly recomputing vector candidates across pages within a read snapshot.
+- Add authenticated `get_distinct_metadata_strings` for complete, bare-array enumeration of distinct string elements in array-valued metadata.
+- Fix `get_chunk` to accept the 64-character IDs returned by indexed search.
+- Log sanitized OAuth client-registration failure categories without request data.
+- Add opt-in, query-redacted rejected redirect diagnostics for private troubleshooting.
+- Add `matlock --version` to report the installed CLI version without configuration.
+- Add user guides, package references, release and deployment runbooks, and tested fictional offline and simulated MCP demos.
+- Set all eleven package versions and internal requirements to the coordinated 3.0.0 release train.
+- Add release artifact and lockstep checks, CI, and a manually gated trusted-publishing workflow.
+- Add the unified `matlock` CLI with strict TOML/environment/override configuration, guarded index initialization, managed service composition, and config/search/ingest/scan/MCP commands.
+- Add `matlock-history` with private content-addressed snapshots, append-only mutation and ingest history, safe restore, manual compaction, and retention-aware pruning.
+- Add local `history`, `diff`, `restore`, and `compact-prune` commands, plus a replay-tested offline snapshot-recovery demo.
+- Add `matlock-mcp` with verified Google OAuth, bounded loopback HTTP transport, request controls, and vault-backed tools.
+- Add vault-owned query embedding for semantic and hybrid search without moving search logic into MCP.
+- Add `matlock-scan` with asynchronous content-addressed evaluation, fail-closed scan states, ordered hooks, and bounded namespaced attributes.
+- Add `matlock-ingest` with shared one-shot/watch processing, complete-inventory reconciliation, retries, and legacy backfill.
+- Add atomic selected-namespace replacement and cursor-paginated scan content enumeration to `matlock-db`.
+- Add `matlock-vault` with authorized freshness-aware search, privacy disclosure gates, optimistic CRUD, and request budgets.
+- Add path-only ACL preauthorization so vault freshness checks can avoid opening definitively denied files.
+- Add the confined `matlock-fs` vault filesystem package with stable snapshots, complete-inventory reporting, atomic publication, and expected-version operations.
+- Mark the models, database, filesystem, text, and auth distributions as PEP 561 typed for downstream package checks.
+- Add `matlock-text` with strict shared frontmatter parsing, body-preserving serialization, bounded chunking, tokenizer fingerprints, and optional local embeddings.
+- Add `matlock-auth` with verified OIDC identity, trusted role mapping, versioned ACLs, and bounded caches.
+- Start the Matlock 3 workspace with dependency-free shared domain models.
+- Add the SQLite index repository with WAL transactions, schema migration/backfills, vault binding, and deterministic candidate access.
