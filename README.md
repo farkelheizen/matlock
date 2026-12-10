@@ -1,70 +1,41 @@
-# Matlock 2.0.0
+# Matlock 3
 
-Matlock is a modular Python application for indexing Markdown into SQLite,
-auditing indexed content, and providing composable search tools.
+Matlock indexes a Markdown vault and provides local search and an authenticated
+MCP server. Markdown files remain authoritative; SQLite is a derived index.
+The workspace contains ten Python distributions, with `matlock-cli` composing
+the services and providing the `matlock` command.
 
-Matlock is licensed under the [Apache License 2.0](LICENSE).
+Matlock requires Python 3.11 or newer. This checkout targets the coordinated
+3.4.0 release; publication to PyPI is not implied by the version number.
 
-## Install
+## Get started
 
-Python 3.11 or newer is required.
-
-```sh
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -e .
-```
-
-Audit and MCP dependencies are optional. Install `.[audit]` for heuristic
-auditing, `.[audit,audit-llm]` to add the local LLM layer, and `.[mcp]` for
-the MCP search integration. The embedding model is downloaded on first use.
-
-## Configure and run
-
-Copy `matlock.toml.example` to `matlock.toml` and update its `[ingest]` paths.
-Ingestion settings live under `[ingest]`; optional audit settings live under
-`[audit]`.
+From a checkout, install [uv](https://docs.astral.sh/uv/) and run the following
+for a full local install of all workspace packages and extras:
 
 ```sh
-matlock --config matlock.toml check-config
-matlock --config matlock.toml ingest
-matlock --config matlock.toml watch
-matlock --config matlock.toml audit check-config
-matlock --config matlock.toml audit scan
+uv sync --locked --all-packages --all-extras
+uv run --locked --all-packages matlock --help
 ```
 
-The same CLI is available as `python -m matlock`. The default config is
-`./matlock.toml`; the default database location is `.matlock/index.sqlite3`.
-Old configuration and state are not migrated automatically.
+Initial dependency installation can require network access. Follow the
+[offline quickstart](docs/quickstart.md) for a fictional vault, or explore the
+[demos](docs/demos/README.md). For deployment, read the
+[security and privacy guide](docs/security-and-privacy.md) before the
+[MCP deployment guide](docs/deployment/mcp-google-oidc-cloudflare.md).
 
-## MCP integration
+Once the coordinated 3.4.0 release is available on PyPI, install the CLI and
+its matching Matlock dependencies into a Python virtual environment with
+`python -m pip install 'matlock-cli==3.4.0'`. Publication has not been verified.
 
-Matlock supplies importable search tools for registration on an existing,
-host-owned FastMCP application, not a supported MCP service. Runnable stdio
-and Google-authenticated HTTP hosts demonstrate local tool registration and
-host configuration; see [MCP integration](docs/mcp.md).
+## Documentation
 
-## Tests and examples
+- [Configuration](docs/configuration.md) and [CLI reference](docs/cli.md)
+- [Architecture](docs/architecture.md) and [package references](docs/packages/README.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Contributing](docs/contributing.md), [releasing](docs/releasing.md), and
+  [changelog](docs/CHANGELOG.md)
 
-```sh
-python -m pip install -e '.[dev,mcp,audit]'
-pytest
-```
-
-Tests use temporary databases and synthetic Markdown files. Set
-`MATLOCK_TEST_VAULT` to a local test corpus to enable the optional integration
-test.
-
-- [Getting started](docs/getting-started.md)
-- [Configuration and hooks](docs/configuration.md)
-- [Database and troubleshooting](docs/operations.md)
-- [Database structure](docs/database.md), [query examples](docs/queries.md),
-  and [Python internals](docs/python-internals.md)
-- [Shared SQLite index contract](docs/index-contract.md)
-- [Complete ingestion example](docs/example.md), with a fictional vault in
-  [`examples/second-brain/`](examples/second-brain/)
-- [Secret-audit guide](docs/secret-scanner.md) and
-  [example](docs/secret-scanner-example.md), with a vault in
-  [`examples/secret-scanner/`](examples/secret-scanner/)
-- [MCP integration](docs/mcp.md)
-- [Changelog](docs/CHANGELOG.md)
+Keyword indexing does not require an embedding model. Embeddings and external
+deployment are optional; the real Gemini/Cloudflare/Google OIDC acceptance
+check has not yet been run.

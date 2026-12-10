@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "matlock-auth"
+version = "3.4.0"
+description = "Transport-neutral OIDC authentication and authorization for Matlock 3"
+requires-python = ">=3.11"
+dependencies = [
+    "matlock-models==3.4.0",
+    "PyJWT[crypto]>=2.10",
+]
+
+[tool.uv.sources]
+matlock-models = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/matlock_auth"]

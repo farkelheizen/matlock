@@ -1,85 +1,211 @@
-# Configuration and hooks
+# Configuration reference
 
-Pass `--config` before the command. If omitted, Matlock reads `matlock.toml`
-from the current directory. Relative paths in the TOML file are resolved
-relative to its directory. `matlock check-config` validates ingest settings
-without loading the embedding model; `matlock audit check-config` validates
-the audit settings.
+Matlock reads TOML, selected `MATLOCK_*` environment variables, and repeatable
+CLI `--set section.key=TOML_VALUE` overrides. Unknown keys, invalid types, and
+explicitly empty environment values are errors. Never place secrets in TOML
+or pass them with `--set`: Google client secret, MCP signing key, and the
+optional static MCP bearer token are environment-only.
 
-## Ingest settings
+## Precedence and paths
 
-| Section | Key | Default | Description |
-| --- | --- | --- | --- |
-| `[ingest]` | `vault_path` | `.` | Existing directory to ingest. |
-| `[ingest]` | `database_path` | `.matlock/index.sqlite3` | SQLite database path. |
-| `[ingest]` | `busy_timeout_ms` | `5000` | SQLite lock wait in milliseconds; positive integer. |
-| `[ingest]` | `reconcile_interval_seconds` | `300` | Time between watcher reconciliation scans; positive integer. |
-| `[ingest]` | `retry_attempts` | `3` | Maximum attempts for a watcher file event; at least one. |
-| `[ingest]` | `retry_base_seconds` | `1.0` | Initial retry delay; nonnegative number. |
-| `[ingest.chunking]` | `target_tokens` | `400` | Token budget per chunk, including heading context. |
-| `[ingest.chunking]` | `overlap_tokens` | `50` | Overlap when splitting oversized text; nonnegative and less than the target. |
-| `[ingest.embedding]` | `model` | `BAAI/bge-small-en-v1.5` | FastEmbed model name, also used to load a matching tokenizer. |
-| `[ingest.embedding]` | `dimensions` | `384` | Number of values expected in each embedding. |
-| `[ingest.embedding]` | `max_input_tokens` | `512` | Configured chunk input limit; must be at least the target. |
-| `[ingest.hooks]` | `configured` | `[]` | Ordered array of importable `module:function` names. |
+The config path is selected by `--config`, then `MATLOCK_CONFIG`, then
+`./matlock.toml`. An explicitly selected missing file is an error. For most
+settings, precedence is CLI `--set` > environment > TOML > default. Paths in
+TOML and `--set` are relative to the selected config file's directory unless
+absolute. `MATLOCK_SECOND_BRAIN_ROOT` must be an accessible absolute directory.
 
-Use settings appropriate to the selected model; changing the model name alone
-does not update `dimensions` or `max_input_tokens`. The database rejects
-incompatible vector dimensions. Changes to chunk settings, hooks, or model
-configuration cause existing notes to be reprocessed on the next ingest.
+**Implementation exception:** when present, `MATLOCK_GOOGLE_CLIENT_ID`,
+`MATLOCK_GOOGLE_ALLOWED_EMAILS`, `MATLOCK_MCP_ALLOWED_REDIRECT_URIS`,
+`MATLOCK_MCP_RATE_LIMIT_PER_MINUTE`, and `MATLOCK_FILE_ACL_POLICY_PATH` are
+read directly from the environment and take precedence over the equivalent
+`--set` value too. Avoid setting both until this is reconciled. The removed
+`MATLOCK_MCP_CONFIG` is rejected; use `MATLOCK_CONFIG`.
 
-## Ingest metadata hooks
-
-YAML frontmatter is loaded into a metadata dictionary. Configured hooks run in
-order after parsing and receive a `DocumentContext` and the mutable dictionary.
-The context exposes `relative_path` and `body`; the hook mutates metadata in
-place and returns `None`. Values must remain JSON-serializable. Hooks are
-trusted Python code, not sandboxed plugins.
-
-The built-in hook can be enabled as follows:
+## Minimal local configuration
 
 ```toml
-[ingest.hooks]
-configured = ["matlock_ingest.hooks:project_id_from_path"]
+[vault]
+root = "vault"
+vault_id = "my-local-vault"
+
+[database]
+path = "index.sqlite3"
+
+[state]
+dir = ".matlock"
+
+[history]
+snapshot_failure_policy = "best_effort"
+min_snapshot_age_days = 14
+min_versions_per_path = 5
+
+[auth]
+trusted_local = true
 ```
 
-For `projects/orion/decision.md`, it sets `project_id` to `orion` if the
-frontmatter did not already specify it, even as null. It does not write to the
-source file. For another example hook, see the
-[fictional vault example](example.md).
+The root directory must exist. `matlock init` creates the index and binds the
+configured ID; a generated ID from `init` must be added to config for normal
+startup. The default database path is `.matlock/index.sqlite3` relative to the
+config file. Never reassign an index to a different vault without explicitly
+verifying a clone; see [CLI](cli.md).
 
-To supply a hook, place a module next to the config file (its directory is added to
-the Python path) or anywhere else importable, and configure
-`your_module:your_function`. For example:
+History storage defaults to `<state.dir>/history` (therefore
+`.matlock/history` beside the config file). History capture is enabled; there
+is no enable/disable switch. The database path remains independently
+configurable and retains its existing default.
 
-```python
-from matlock_ingest.models import DocumentContext
+## Tables and defaults
 
+| Table | Keys and behavior |
+| --- | --- |
+| `[vault]` | `root` (required), `vault_id` (required for normal startup). |
+| `[state]` | `dir = ".matlock"`; base directory for private Matlock state, resolved relative to the config file. |
+| `[history]` | `snapshot_failure_policy = "best_effort"` or `"fail_closed"`; `min_snapshot_age_days = 14` (1–36500); `min_versions_per_path = 5` (1–100000). Retention floors apply when the operator explicitly runs `compact-prune`. |
+| `[database]` | `path`; `busy_timeout_ms = 5000` (1–60000); `busy_retry_attempts = 3` (1–3). |
+| `[text]` | `max_file_bytes = 1310720`, `max_frontmatter_bytes = 262144`, `max_metadata_bytes = 65536`, `max_body_bytes = 1048576`, `max_depth = 16`. |
+| `[ingest]` | `reconciliation_interval = 300`, `file_attempts = 3`, `backoff_base = 1`, `backoff_cap = 30`, `coalesce_window = 0.2`, `queue_poll_interval = 0.5`; durations are seconds. |
+| `[ingest.chunking]` | `target_tokens = 400`, `max_tokens = 512`, `overlap_tokens = 50`; overlap must be smaller than target, and target no greater than maximum. |
+| `[embedding]` | `enabled = false`; optional `model_name`, `dimensions`, `max_input_tokens`, `cache_dir`, `space`. Defaults when enabled are `BAAI/bge-small-en-v1.5`, 384 dimensions, and 512 input tokens; default space is model name. |
+| `[auth]` | `trusted_local = false`; remote settings include `issuer`, `audience`, `discovery_url`, `jwks_uri`, `jwks_ttl_seconds`, `identity_ttl_seconds`, `policy_path`, and `rules`. Google is the supported OIDC provider; MCP also supports an optional static bearer method. |
+| `[auth.users]` | Maps verified user names to arrays of roles. |
+| `[scan]` | `enabled = false`, `disclosure_enabled = false`, `scanner_identity`, `scanner_version`, `max_content_bytes = 1048576`, `batch_size = 100`; optional `prompt`, `prompt_file`, `auditor`, hooks, heuristic rules, and attribute hooks. |
+| `[vault.policy]` | `freshness_max_bytes = 67108864`, `freshness_max_files = 10000`, and `attribute_filter_allowlist`. |
+| `[mcp]` | `enabled = false`; `google_enabled = true`, `bearer_enabled = false`; `bearer_username`, `bearer_token_env = "MATLOCK_MCP_BEARER_TOKEN"`, and `allow_bearer_http = false`; Google settings include `base_url`, `google_client_id`, `allowed_emails`, `allowed_redirect_uris`, and `state_dir`; also `enabled_tools`, `rate_limit_per_minute`, `max_argument_bytes`, and `name`. |
+| `[mcp.transport]` | `host = "127.0.0.1"`, `port = 8081`, `path = "/mcp"`, `max_request_bytes = 8388608`; optional paired `tls_certfile` and `tls_keyfile` paths enable native TLS. Host must be a loopback IP. |
 
-def enrich(context: DocumentContext, metadata: dict[str, object]) -> None:
-    if context.relative_path.startswith("journal/"):
-        metadata.setdefault("category", "journal")
+The default MCP tool set includes `put_document_metadata` and
+`put_document_body`. Explicit `enabled_tools` lists do not gain additional
+tools automatically; include either name deliberately and configure suitable
+ACLs before exposing writes. See the [MCP tool reference](packages/matlock-mcp.md#document-writes).
+
+## Optional static bearer authentication
+
+Google remains enabled by default, so existing Google-only configurations
+continue to work unchanged. Set `bearer_enabled = true` to add a static bearer
+credential alongside Google, or set both `google_enabled = false` and
+`bearer_enabled = true` for bearer-only operation. At least one method must be
+enabled. Combined mode still requires the existing Google configuration and
+also requires the bearer settings below.
+
+Bearer authentication maps every holder of the token to one configured
+`[auth.users]` identity. That identity's roles and the existing `[auth.rules]`
+ACLs decide access; the token does not carry client-selected usernames or
+roles. The username must already be mapped, and removing that mapping causes
+subsequent bearer requests to fail authorization. The per-user rate limit is
+shared with Google calls for the same mapped user.
+
+Example bearer-only settings (add the ordinary `[vault]`, `[database]`,
+`[state]`, and ACL settings required by your installation):
+
+```toml
+[auth]
+trusted_local = false
+
+[auth.users]
+"reader@example.test" = ["reader"]
+
+[[auth.rules]]
+subject = "role:reader"
+actions = ["search", "read"]
+effect = "allow"
+
+[mcp]
+enabled = true
+google_enabled = false
+bearer_enabled = true
+bearer_username = "reader@example.test"
+base_url = "https://matlock.example.test"
+enabled_tools = ["metadata_search", "full_text_search", "get_document"]
+
+[mcp.transport]
+host = "127.0.0.1"
+port = 8081
+path = "/mcp"
+tls_certfile = "/etc/matlock/tls/fullchain.pem"
+tls_keyfile = "/etc/matlock/tls/private-key.pem"
 ```
 
-If a hook raises an exception or leaves invalid metadata, that note fails
-ingestion. Hook and embedding error details are redacted in the recorded error
-message. See [operations](operations.md).
+Provide a high-entropy token (at least 32 random bytes; for example, generate
+one with `openssl rand -hex 32`) through the environment variable named by
+`bearer_token_env`, which defaults to `MATLOCK_MCP_BEARER_TOKEN`. Keep it in a
+secret manager or service environment, never TOML, `--set`, command history,
+logs, or source control. The token is validated and only its SHA-256 digest is
+retained by the application; values shorter than 32 bytes are rejected, and
+the secret remains available to the process environment. Rotate it by updating
+the secret and client header together, then
+restarting the service; the previous token is no longer accepted after restart.
+Restarting terminates active MCP sessions but cannot undo operations that have
+already completed.
 
-## Audit settings
+Bearer-only mode uses a static credential, not an OAuth login flow. It
+publishes no OAuth/protected-resource discovery metadata, so configure the MCP
+client to send `Authorization: Bearer <token>` directly; clients that require
+OAuth discovery are not compatible with bearer-only mode. Combined mode keeps
+Google's OAuth discovery/login support and also accepts the bearer header.
+Neither mode changes which tools are enabled or the ACL checks.
 
-The optional `[audit]` table configures `matlock audit` to read the shared
-index and store scan annotations. It uses `[ingest]`'s database path and busy
-timeout. Audit configuration, including LLM settings and audit hooks, is
-described in the [secret-audit guide](secret-scanner.md). Install `.[audit]`
-for heuristic scanning; add `.[audit-llm]` for the local LLM layer.
+For VS Code Copilot HTTP server configuration, use an environment reference
+rather than a literal token, for example:
 
-MCP host configuration remains the responsibility of the embedding host.
-Matlock's importable MCP tools do not create or configure a server.
+```json
+"headers": {
+  "Authorization": "Bearer ${MATLOCK_MCP_BEARER_TOKEN}"
+}
+```
 
-## Existing configuration and state
+The variable must be available to the process running the connecting Copilot
+client; the Matlock server's environment is not forwarded to the client.
+Editor input prompts or SecretStorage values are not automatically available
+to native Copilot HTTP headers. Choose a credential mechanism supported by the
+client, and do not commit a real token in workspace configuration.
 
-Matlock uses `matlock.toml` and `.matlock/` by default. It does not discover,
-move, or migrate an older config or database automatically. Before reusing an
-older configuration, manually move its settings into `[ingest]` (including
-the nested chunking, embedding, and hook tables) and rename `[secret_scanner]`
-to `[audit]`. Keep a backup of any config and database before changing paths.
+Bearer credentials require native TLS on the loopback listener unless
+`allow_bearer_http = true` is explicitly set. Native TLS requires both
+certificate and key paths; the pair is validated at startup and the peer
+connecting to the loopback origin must verify a certificate valid for its
+origin hostname. The listener remains loopback-only. The HTTP opt-in is for a
+deliberately trusted local origin hop only: public HTTPS at a tunnel does not
+encrypt a separate plain-HTTP hop from the tunnel connector to Matlock.
+
+`scan.enabled` is parsed, but is not consulted when dispatching `matlock scan`
+or enabling disclosure in the current implementation. The command runs a scan;
+`scan.disclosure_enabled` independently controls vault disclosure enforcement.
+There is no automatic background scanner implied by either setting.
+
+## ACLs and hooks
+
+ACL rules may be inline as `[[auth.rules]]` or in a separate TOML file with
+`[[rules]]`, selected by `auth.policy_path` or `MATLOCK_FILE_ACL_POLICY_PATH`;
+do not use both inline and file rules. Each rule has `subject` (`*`, `user:...`,
+or `role:...`), `actions` (search/read/write/delete), `effect` (`allow` or
+`deny`), and optional canonical `path_prefix`, `content_type`, or `project`.
+Default deny and explicit-deny precedence apply. Search requires search and
+read; metadata-scoped write rules require a trusted merge hook.
+
+Hook references use `module:function`. Supported locations include
+`ingest.hooks.metadata`, `vault.hooks.merge_metadata`,
+`vault.hooks.read_sanitize`, `mcp.hooks.pre_call` (array),
+`scan.hooks.pre_scan`, `prompt_context`, `risk_policy`, `post_scan`,
+`scan.heuristic_rules`, and `scan.attribute_hooks`. Modules must be importable
+and have inspectable Python source. Hook signatures and async/sync requirements
+are validated at startup. Hooks are trusted code. Scan prompts must contain
+`{content}` and require an auditor; choose `prompt` or `prompt_file`, not both.
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `MATLOCK_CONFIG` | Config file path. |
+| `MATLOCK_SECOND_BRAIN_ROOT` | Absolute vault root. |
+| `MATLOCK_MCP_BASE_URL`, `MATLOCK_MCP_STATE_DIR` | Public HTTPS origin and OAuth state directory. |
+| `MATLOCK_MCP_ALLOWED_REDIRECT_URIS`, `MATLOCK_MCP_ENABLED_TOOLS`, `MATLOCK_GOOGLE_ALLOWED_EMAILS` | Comma-separated lists. |
+| `MATLOCK_MCP_RATE_LIMIT_PER_MINUTE` | Positive per-minute limit. |
+| `MATLOCK_MCP_BEARER_TOKEN` | Default secret environment variable for the static bearer credential; override its name with `mcp.bearer_token_env`. |
+| `MATLOCK_MCP_DIAGNOSTIC_REDIRECTS` | Set to `1` to log rejected redirect origins and paths for troubleshooting; `0` or unset disables it. See the deployment guide's privacy warning. |
+| `MATLOCK_GOOGLE_CLIENT_ID` | Google OAuth client ID. |
+| `MATLOCK_GOOGLE_CLIENT_SECRET`, `MATLOCK_MCP_SIGNING_KEY` | Required secrets when Google authentication is enabled; signing key must be at least 32 characters. |
+| `MATLOCK_FILE_ACL_POLICY_PATH` | Separate TOML ACL rules file. |
+| `MATLOCK_INDEX_VAULT_ATTESTED` | Explicit confirmation for a verified unbound legacy index; never bypasses ID validation. |
+
+See the [deployment guide](deployment/mcp-google-oidc-cloudflare.md) for a
+remote example, secret handling, and limitations.
