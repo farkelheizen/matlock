@@ -25,8 +25,8 @@ filesystem or DB directly. See [architecture](../architecture.md).
 Release versions are lockstep and internal distribution requirements are
 exactly pinned to the same version. Python >=3.11 is required.
 
-After 3.3.0 is actually published, an end user will be able to install the CLI
-with `python -m pip install 'matlock-cli==3.3.0'`; this includes the ten
+After 3.4.0 is actually published, an end user will be able to install the CLI
+with `python -m pip install 'matlock-cli==3.4.0'`; this includes the ten
 required Matlock distributions. Until publication, use the
 [checkout installation](../../README.md#get-started). Optional model-backed
 search uses the `matlock-cli[embedding]` extra.

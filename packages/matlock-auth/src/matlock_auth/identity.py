@@ -86,3 +86,21 @@ class PrincipalResolver:
             expires_at=identity.expires_at,
         )
         return principal, version
+
+    def resolve_mapped_versioned(
+        self, identity: VerifiedIdentity
+    ) -> tuple[Principal, int] | None:
+        if not isinstance(identity, VerifiedIdentity):
+            raise TypeError("identity must be a VerifiedIdentity")
+        with self._lock:
+            if identity.user_name not in self._user_roles:
+                return None
+            version = self._version
+            roles = self._user_roles[identity.user_name]
+        principal = Principal(
+            user_name=identity.user_name,
+            issuer=identity.issuer,
+            roles=roles,
+            expires_at=identity.expires_at,
+        )
+        return principal, version

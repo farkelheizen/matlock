@@ -84,8 +84,14 @@ def build_services(
                 PrincipalResolver(config.auth.user_roles),
                 config.auth.rules,
             )
+        elif config.mcp is not None and config.mcp.bearer_enabled:
+            auth = AuthService(
+                None,
+                PrincipalResolver(config.auth.user_roles),
+                config.auth.rules,
+            )
         elif not config.auth.trusted_local:
-            raise ConfigurationError("remote services require an OIDC AuthService")
+            raise ConfigurationError("remote services require an authentication service")
 
         ingest = IngestPipeline(
             repository,

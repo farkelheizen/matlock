@@ -13,7 +13,7 @@ from matlock_auth import ACLRule, OIDCConfig, RuleEffect
 from matlock_db import DatabaseConfig
 from matlock_ingest import IngestConfig
 from matlock_mcp import MCPServerConfig, MCPTransportConfig
-from matlock_mcp.config import DEFAULT_TOOLS, VECTOR_TOOLS
+from matlock_mcp.config import DEFAULT_TOOLS, VECTOR_TOOLS, bearer_token_digest
 from matlock_scan import ScannerConfig
 from matlock_text import ChunkOptions, EmbeddingConfig, TextConfig
 from matlock_vault import FreshnessBudget
@@ -33,7 +33,9 @@ _TOP_LEVEL_KEYS = frozenset(
         "audit",
     }
 )
-_SECRET_KEYS = frozenset({"client_secret", "google_client_secret", "signing_key"})
+_SECRET_KEYS = frozenset(
+    {"client_secret", "google_client_secret", "signing_key", "bearer_token"}
+)
 _ENV_FIELDS: dict[str, tuple[str, ...]] = {
     "MATLOCK_SECOND_BRAIN_ROOT": ("vault", "root"),
     "MATLOCK_MCP_BASE_URL": ("mcp", "base_url"),
@@ -384,6 +386,11 @@ def load_config(
         mcp_table,
         {
             "enabled",
+            "google_enabled",
+            "bearer_enabled",
+            "bearer_username",
+            "bearer_token_env",
+            "allow_bearer_http",
             "base_url",
             "google_client_id",
             "allowed_emails",
@@ -401,7 +408,14 @@ def load_config(
     transport_table = _table(mcp_table, "transport", "mcp.transport")
     _reject_unknown(
         transport_table,
-        {"host", "port", "path", "max_request_bytes"},
+        {
+            "host",
+            "port",
+            "path",
+            "max_request_bytes",
+            "tls_certfile",
+            "tls_keyfile",
+        },
         "mcp.transport",
     )
     mcp_hook_table = _table(mcp_table, "hooks", "mcp.hooks")
@@ -464,25 +478,62 @@ def load_config(
     mcp: MCPServerConfig | None = None
     oidc: OIDCConfig | None = None
     if mcp_enabled and not initialization_only:
-        client_id = _environment_or_string(
-            selected_env,
-            "MATLOCK_GOOGLE_CLIENT_ID",
-            mcp_table.get("google_client_id"),
-            "mcp.google_client_id",
+        google_enabled = _boolean(mcp_table, "google_enabled", True)
+        bearer_enabled = _boolean(mcp_table, "bearer_enabled", False)
+        bearer_username = _optional_string(
+            mcp_table.get("bearer_username"), "mcp.bearer_username"
         )
-        client_secret = _required_environment(selected_env, "MATLOCK_GOOGLE_CLIENT_SECRET")
-        signing_key = _required_environment(selected_env, "MATLOCK_MCP_SIGNING_KEY")
+        bearer_token_env = _string(
+            mcp_table, "bearer_token_env", "MATLOCK_MCP_BEARER_TOKEN"
+        )
+        allow_bearer_http = _boolean(mcp_table, "allow_bearer_http", False)
         base_url = _string(mcp_table, "base_url", "")
-        allowed_emails = _string_list(
-            mcp_table,
-            "allowed_emails",
-            _comma_environment(selected_env, "MATLOCK_GOOGLE_ALLOWED_EMAILS"),
-        )
-        redirects = _string_list(
-            mcp_table,
-            "allowed_redirect_uris",
-            _comma_environment(selected_env, "MATLOCK_MCP_ALLOWED_REDIRECT_URIS"),
-        )
+        client_id: str | None = None
+        client_secret: str | None = None
+        signing_key: str | None = None
+        allowed_emails: list[str] = []
+        redirects: list[str] = []
+        state_dir: Path | None = None
+        if google_enabled:
+            client_id = _environment_or_string(
+                selected_env,
+                "MATLOCK_GOOGLE_CLIENT_ID",
+                mcp_table.get("google_client_id"),
+                "mcp.google_client_id",
+            )
+            client_secret = _required_environment(selected_env, "MATLOCK_GOOGLE_CLIENT_SECRET")
+            signing_key = _required_environment(selected_env, "MATLOCK_MCP_SIGNING_KEY")
+            allowed_emails = _string_list(
+                mcp_table,
+                "allowed_emails",
+                _comma_environment(selected_env, "MATLOCK_GOOGLE_ALLOWED_EMAILS"),
+            )
+            redirects = _string_list(
+                mcp_table,
+                "allowed_redirect_uris",
+                _comma_environment(selected_env, "MATLOCK_MCP_ALLOWED_REDIRECT_URIS"),
+            )
+            state_dir = _path(
+                mcp_table.get("state_dir", ".matlock/oauth-state"),
+                base,
+                "mcp.state_dir",
+            )
+        token_digest: bytes | None = None
+        if bearer_enabled:
+            if bearer_username is None:
+                raise ConfigurationError(
+                    "mcp.bearer_username must match a configured [auth.users] identity"
+                )
+            if bearer_username.strip().lower() not in users:
+                raise ConfigurationError(
+                    "mcp.bearer_username must match a configured [auth.users] identity"
+                )
+            try:
+                token_digest = bearer_token_digest(selected_env.get(bearer_token_env))
+            except ValueError:
+                raise ConfigurationError(
+                    "the configured MCP bearer-token environment variable is missing or invalid"
+                ) from None
         transport = MCPTransportConfig(
             host=_string(transport_table, "host", "127.0.0.1"),
             port=_integer(transport_table, "port", 8081, 1, 65535),
@@ -494,11 +545,16 @@ def load_config(
                 1,
                 64 * 1024 * 1024,
             ),
-        )
-        state_dir = _path(
-            mcp_table.get("state_dir", ".matlock/oauth-state"),
-            base,
-            "mcp.state_dir",
+            tls_certfile=(
+                None
+                if transport_table.get("tls_certfile") is None
+                else _path(transport_table.get("tls_certfile"), base, "mcp.transport.tls_certfile")
+            ),
+            tls_keyfile=(
+                None
+                if transport_table.get("tls_keyfile") is None
+                else _path(transport_table.get("tls_keyfile"), base, "mcp.transport.tls_keyfile")
+            ),
         )
         mcp = MCPServerConfig(
             base_url=base_url,
@@ -529,23 +585,33 @@ def load_config(
                 1,
                 1_000_000,
             ),
+            google_enabled=google_enabled,
+            bearer_enabled=bearer_enabled,
+            bearer_username=bearer_username,
+            bearer_token_env=bearer_token_env,
+            bearer_token_digest=token_digest,
+            allow_bearer_http=allow_bearer_http,
         )
         if trusted_local:
             raise ConfigurationError("MCP cannot run with auth.trusted_local enabled")
         if not users:
             raise ConfigurationError("Remote MCP requires [auth.users] role mappings")
-        issuer = _string(auth_table, "issuer", "https://accounts.google.com")
-        audience = _string(auth_table, "audience", client_id)
-        if audience != client_id:
-            raise ConfigurationError("auth.audience must match the Google OAuth client ID")
-        oidc = OIDCConfig(
-            issuer=issuer,
-            audience=audience,
-            discovery_url=_optional_string(auth_table.get("discovery_url"), "auth.discovery_url"),
-            jwks_uri=_optional_string(auth_table.get("jwks_uri"), "auth.jwks_uri"),
-            jwks_ttl_seconds=_integer(auth_table, "jwks_ttl_seconds", 3600, 3600, 21600),
-            identity_ttl_seconds=_integer(auth_table, "identity_ttl_seconds", 60, 60, 300),
-        )
+        if google_enabled:
+            assert client_id is not None
+            issuer = _string(auth_table, "issuer", "https://accounts.google.com")
+            audience = _string(auth_table, "audience", client_id)
+            if audience != client_id:
+                raise ConfigurationError("auth.audience must match the Google OAuth client ID")
+            oidc = OIDCConfig(
+                issuer=issuer,
+                audience=audience,
+                discovery_url=_optional_string(
+                    auth_table.get("discovery_url"), "auth.discovery_url"
+                ),
+                jwks_uri=_optional_string(auth_table.get("jwks_uri"), "auth.jwks_uri"),
+                jwks_ttl_seconds=_integer(auth_table, "jwks_ttl_seconds", 3600, 3600, 21600),
+                identity_ttl_seconds=_integer(auth_table, "identity_ttl_seconds", 60, 60, 300),
+            )
     elif not trusted_local and not initialization_only:
         raise ConfigurationError(
             "Set auth.trusted_local=true for local operations or enable remote [mcp]"

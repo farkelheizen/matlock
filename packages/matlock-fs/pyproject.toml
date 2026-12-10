@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-fs"
-version = "3.3.0"
+version = "3.4.0"
 description = "Confined filesystem operations for Matlock 3 vaults"
 requires-python = ">=3.11"
-dependencies = ["matlock-models==3.3.0"]
+dependencies = ["matlock-models==3.4.0"]
 
 [tool.uv.sources]
 matlock-models = { workspace = true }

@@ -3,19 +3,58 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import ssl
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import httpx
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fastmcp import FastMCP
 from matlock_mcp.auth import MCPGoogleProvider
 from matlock_mcp.config import MCPServerConfig, MCPTransportConfig
 from matlock_mcp.controls import AccessEvents
 from matlock_mcp.transport import RegistrationFailureEvents, RequestSizeLimit, run_server
 from starlette.middleware import Middleware
+
+
+def write_certificate(directory: Path, dns_name: str) -> tuple[Path, Path]:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, dns_name)])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(dns_name)]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .sign(private_key, hashes.SHA256())
+    )
+    cert_path = directory / "server.crt"
+    key_path = directory / "server.key"
+    cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    return cert_path, key_path
 
 
 class RequestSizeLimitTests(unittest.TestCase):
@@ -37,6 +76,112 @@ class RequestSizeLimitTests(unittest.TestCase):
         self.assertIs(middleware[0].cls, RegistrationFailureEvents)
         self.assertIs(middleware[1].cls, RequestSizeLimit)
         self.assertEqual(middleware[1].kwargs["max_bytes"], 4096)
+
+    def test_native_tls_validates_certificate_pair_and_uses_verified_https(self) -> None:
+        async def exercise_tls(cert_path: Path, key_path: Path) -> None:
+            server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_context.load_cert_chain(cert_path, key_path)
+
+            async def close_connection(
+                reader: asyncio.StreamReader,
+                writer: asyncio.StreamWriter,
+            ) -> None:
+                writer.close()
+                await writer.wait_closed()
+
+            listener = await asyncio.start_server(
+                close_connection,
+                "127.0.0.1",
+                0,
+                ssl=server_context,
+            )
+            try:
+                port = listener.sockets[0].getsockname()[1]
+                plain_reader, plain_writer = await asyncio.open_connection(
+                    "127.0.0.1",
+                    port,
+                )
+                plain_writer.write(
+                    b"GET /mcp HTTP/1.1\r\nHost: mcp.example.test\r\n\r\n"
+                )
+                await plain_writer.drain()
+                with self.assertRaises(
+                    (ConnectionError, asyncio.IncompleteReadError)
+                ):
+                    await asyncio.wait_for(plain_reader.readexactly(1), timeout=1)
+                plain_writer.close()
+                await plain_writer.wait_closed()
+
+                client_context = ssl.create_default_context(cafile=str(cert_path))
+                client_context.check_hostname = True
+                _reader, writer = await asyncio.open_connection(
+                    "127.0.0.1",
+                    port,
+                    ssl=client_context,
+                    server_hostname="mcp.example.test",
+                )
+                writer.close()
+                await writer.wait_closed()
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    await asyncio.open_connection(
+                        "127.0.0.1",
+                        port,
+                        ssl=client_context,
+                        server_hostname="wrong.example.test",
+                    )
+            finally:
+                listener.close()
+                await listener.wait_closed()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            cert_path, key_path = write_certificate(directory, "mcp.example.test")
+            transport = MCPTransportConfig(
+                tls_certfile=cert_path,
+                tls_keyfile=key_path,
+            )
+            config = MCPServerConfig(
+                base_url="https://mcp.example.test",
+                google_client_id="fictional-client",
+                google_client_secret="fictional-secret",
+                signing_key="s" * 40,
+                allowed_emails=frozenset({"reader@example.test"}),
+                allowed_redirect_uris=("http://localhost:*/callback",),
+                state_dir=directory / "state",
+                transport=transport,
+            )
+            server = FastMCP("tls-test", tasks=False)
+            with patch.object(server, "run") as run:
+                run_server(server, config.transport)
+            options = run.call_args.kwargs["uvicorn_config"]
+            self.assertEqual(options["ssl_certfile"], str(cert_path))
+            self.assertEqual(options["ssl_keyfile"], str(key_path))
+            self.assertTrue(config.google_enabled)
+
+            other_key_path = directory / "different.key"
+            different_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            other_key_path.write_bytes(
+                different_key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.TraditionalOpenSSL,
+                    serialization.NoEncryption(),
+                )
+            )
+            with self.assertRaisesRegex(ValueError, "valid, and matching"):
+                MCPServerConfig(
+                    base_url="https://mcp.example.test",
+                    google_client_id="fictional-client",
+                    google_client_secret="fictional-secret",
+                    signing_key="s" * 40,
+                    allowed_emails=frozenset({"reader@example.test"}),
+                    allowed_redirect_uris=("http://localhost:*/callback",),
+                    state_dir=directory / "state",
+                    transport=MCPTransportConfig(
+                        tls_certfile=cert_path,
+                        tls_keyfile=other_key_path,
+                    ),
+                )
+            asyncio.run(exercise_tls(cert_path, key_path))
 
     def test_content_length_over_limit_is_rejected_before_body_read_or_app(self) -> None:
         called = False

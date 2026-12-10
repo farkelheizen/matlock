@@ -8,7 +8,7 @@ from fastmcp import FastMCP
 from matlock_auth import AuthService
 from matlock_vault import VaultService
 
-from .auth import MCPGoogleProvider
+from .auth import MCPBearerProvider, MCPGoogleProvider
 from .config import VECTOR_TOOLS, MCPServerConfig, tool_selection
 from .controls import (
     AccessEvents,
@@ -50,7 +50,11 @@ def create_server(
         raise ValueError("semantic tools require a configured vault query embedder")
     ordered_hooks = _validated_hooks(hooks)
     configure_safe_logging()
-    provider = MCPGoogleProvider(config)
+    provider = (
+        MCPGoogleProvider(config)
+        if config.google_enabled
+        else MCPBearerProvider(config)
+    )
     server = FastMCP(
         config.name,
         version=package_version("matlock-mcp"),

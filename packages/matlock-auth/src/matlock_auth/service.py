@@ -22,7 +22,7 @@ _DecisionCacheKey = tuple[int, str, tuple[str, ...], Action, str, str | None, st
 class AuthService:
     def __init__(
         self,
-        verifier: OIDCVerifier,
+        verifier: OIDCVerifier | None,
         principal_resolver: PrincipalResolver,
         rules: Iterable[ACLRule] = (),
         *,
@@ -42,7 +42,8 @@ class AuthService:
         self._verifier = verifier
         self._principal_resolver = principal_resolver
         self._identity_cache: BoundedTTLCache[_IdentityCacheKey, Principal] = BoundedTTLCache(
-            verifier.config.identity_cache_capacity, monotonic_clock
+            10_000 if verifier is None else verifier.config.identity_cache_capacity,
+            monotonic_clock,
         )
         self._decision_cache: BoundedTTLCache[_DecisionCacheKey, PermissionDecision] = (
             BoundedTTLCache(decision_cache_capacity, monotonic_clock)
@@ -70,6 +71,8 @@ class AuthService:
             return self._policy_snapshot
 
     def authenticate_bearer(self, token: str) -> Principal:
+        if self._verifier is None:
+            raise InvalidToken("OIDC token verification is not configured")
         if not isinstance(token, str) or not token:
             raise InvalidToken("bearer token is required")
         try:
@@ -99,7 +102,10 @@ class AuthService:
                 return cached
 
         identity = self._verifier.verify_bearer(token)
-        principal, mapping_version = self._principal_resolver.resolve_versioned(identity)
+        resolved = self._principal_resolver.resolve_mapped_versioned(identity)
+        if resolved is None:
+            raise InvalidToken("verified identity has no configured user mapping")
+        principal, mapping_version = resolved
         now = self._wall_clock()
         if now.tzinfo is None or now.utcoffset() is None:
             raise RuntimeError("authentication clock must return an aware datetime")
@@ -124,7 +130,10 @@ class AuthService:
             raise RuntimeError("authentication clock must return an aware datetime")
         if identity.expires_at <= now:
             raise InvalidToken("verified identity has expired")
-        principal, _ = self._principal_resolver.resolve_versioned(identity)
+        resolved = self._principal_resolver.resolve_mapped_versioned(identity)
+        if resolved is None:
+            raise InvalidToken("verified identity has no configured user mapping")
+        principal, _ = resolved
         return principal
 
     def authorize(
@@ -232,4 +241,5 @@ class AuthService:
     def clear_caches(self) -> None:
         self._identity_cache.clear()
         self._decision_cache.clear()
-        self._verifier.clear_cache()
+        if self._verifier is not None:
+            self._verifier.clear_cache()

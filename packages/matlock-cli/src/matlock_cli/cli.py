@@ -7,8 +7,8 @@ import os
 import signal
 import sys
 import tomllib
-from collections.abc import Sequence
-from dataclasses import asdict, is_dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import fields, is_dataclass
 from datetime import date, datetime
 from enum import Enum
 from importlib.metadata import version
@@ -460,9 +460,24 @@ def _require_trusted_local(config: AppConfig) -> None:
 
 
 def _write_json(value: object) -> None:
-    if is_dataclass(value) and not isinstance(value, type):
-        value = asdict(value)
+    value = _json_value(value)
     print(json.dumps(value, ensure_ascii=False, default=_json_default, allow_nan=False))
+
+
+def _json_value(value: object) -> object:
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            item.name: _json_value(getattr(value, item.name))
+            for item in fields(value)
+            if not item.metadata.get("sensitive", False)
+        }
+    if isinstance(value, Mapping):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_json_value(item) for item in value), key=repr)
+    return value
 
 
 def _json_default(value: object) -> str | int | float | bool | None:

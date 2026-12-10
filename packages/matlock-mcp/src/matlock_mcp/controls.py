@@ -32,7 +32,7 @@ from matlock_vault import (
 )
 from pydantic import TypeAdapter, ValidationError
 
-from .auth import principal_from_access_token
+from .auth import authenticated_principal_from_access_token
 from .config import MCPServerConfig
 from .errors import HookDenied, MCPCallRejected
 
@@ -70,12 +70,12 @@ class RollingLimiter:
         self.clock = clock
         self.max_accounts = max_accounts
         self.max_attempts = max_attempts
-        self._accounts: dict[tuple[str, str], deque[float]] = {}
+        self._accounts: dict[str, deque[float]] = {}
         self._attempt_count = 0
         self._lock = threading.Lock()
 
     def check(self, principal: Principal) -> None:
-        key = (principal.issuer, principal.user_name)
+        key = principal.user_name
         with self._lock:
             now = self.clock()
             if not math.isfinite(now):
@@ -212,12 +212,14 @@ class CallControls(Middleware):
         succeeded = False
         identity_token: Token[Principal | None] | None = None
         try:
-            principal = principal_from_access_token(
+            authenticated = authenticated_principal_from_access_token(
                 get_access_token(), self.config, self.auth_service
             )
-            if principal is None:
+            if authenticated is None:
                 raise MCPCallRejected("unauthenticated")
+            principal, auth_method = authenticated
             event["user_name"] = principal.user_name
+            event["auth_method"] = auth_method
             self.limiter.check(principal)
             try:
                 tool = await self.server.get_tool(name)

@@ -146,6 +146,16 @@ def run_server(server: FastMCP, transport_config: MCPTransportConfig) -> None:
     if not isinstance(transport_config, MCPTransportConfig):
         raise TypeError("transport_config must be an MCPTransportConfig")
     configure_safe_logging()
+    uvicorn_config: dict[str, object] = {
+        "access_log": False,
+        "log_config": None,
+        "proxy_headers": False,
+        "workers": 1,
+    }
+    if transport_config.tls_certfile is not None:
+        uvicorn_config["ssl_certfile"] = str(transport_config.tls_certfile)
+        assert transport_config.tls_keyfile is not None
+        uvicorn_config["ssl_keyfile"] = str(transport_config.tls_keyfile)
     server.run(
         transport="http",
         host=transport_config.host,
@@ -160,10 +170,5 @@ def run_server(server: FastMCP, transport_config: MCPTransportConfig) -> None:
                 max_bytes=transport_config.max_request_bytes,
             ),
         ],
-        uvicorn_config={
-            "access_log": False,
-            "log_config": None,
-            "proxy_headers": False,
-            "workers": 1,
-        },
+        uvicorn_config=uvicorn_config,
     )

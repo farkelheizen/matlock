@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import stat
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from time import time
 from unittest.mock import patch
@@ -13,12 +15,19 @@ from unittest.mock import patch
 from fastmcp.server.auth.auth import AccessToken
 from matlock_auth import AuthService, OIDCConfig, OIDCVerifier, PrincipalResolver
 from matlock_mcp.auth import (
+    BEARER_ISSUER,
+    MCPBearerProvider,
     MCPGoogleProvider,
     _redirect_allowed,
+    authenticated_principal_from_access_token,
     principal_from_access_token,
     verified_google_email,
 )
 from matlock_mcp.config import MCPServerConfig
+from mcp.server.auth.middleware.bearer_auth import (
+    AuthenticatedUser,
+    authorization_context,
+)
 from mcp.server.auth.provider import RegistrationError
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import AnyUrl
@@ -103,6 +112,102 @@ class MCPAuthTests(unittest.TestCase):
                 auth,
             )
         )
+
+    def test_bearer_verification_uses_mapped_identity_without_google_provider(self) -> None:
+        token_value = "test_token-0.123456789012345678901234567890"
+        config = MCPServerConfig(
+            base_url="http://127.0.0.1:8081",
+            google_enabled=False,
+            bearer_enabled=True,
+            bearer_username="alice@example.test",
+            bearer_token_digest=hashlib.sha256(token_value.encode("ascii")).digest(),
+            allow_bearer_http=True,
+        )
+        provider = MCPBearerProvider(config)
+        token = asyncio.run(provider.verify_token(token_value))
+        self.assertIsNotNone(token)
+        assert token is not None
+        self.assertEqual(token.client_id, "matlock-static-bearer")
+        self.assertEqual(token.subject, "alice@example.test")
+        self.assertEqual(token.token, "matlock-static-bearer")
+        bearer_owner = authorization_context(AuthenticatedUser(token))
+        google_owner = authorization_context(
+            AuthenticatedUser(
+                AccessToken(
+                    token="google-proxy-token",
+                    client_id="client.apps.googleusercontent.com",
+                    subject="alice@example.test",
+                    scopes=["openid", "https://www.googleapis.com/auth/userinfo.email"],
+                    expires_at=int(time()) + 60,
+                    claims={"iss": "https://accounts.google.com"},
+                )
+            )
+        )
+        self.assertEqual(bearer_owner["subject"], google_owner["subject"])
+        self.assertNotEqual(bearer_owner["client_id"], google_owner["client_id"])
+        self.assertNotEqual(bearer_owner["issuer"], google_owner["issuer"])
+        self.assertIsNone(asyncio.run(provider.verify_token("incorrect-token")))
+        self.assertIsNone(asyncio.run(provider.verify_token("x" * 4097)))
+
+        auth = AuthService(None, PrincipalResolver({"alice@example.test": {"reader"}}))
+        principal = authenticated_principal_from_access_token(token, config, auth)
+        self.assertIsNotNone(principal)
+        assert principal is not None
+        self.assertEqual(principal[0].issuer, BEARER_ISSUER)
+        self.assertEqual(principal[0].roles, frozenset({"reader"}))
+        self.assertEqual(principal[1], "bearer")
+        self.assertEqual(provider.get_routes("/mcp"), [])
+
+    def test_combined_provider_accepts_bearer_and_keeps_google_routes(self) -> None:
+        token_value = "test_token-0.123456789012345678901234567890"
+        with tempfile.TemporaryDirectory() as temporary:
+            config = MCPServerConfig(
+                base_url="https://mcp.example.test",
+                google_client_id="client.apps.googleusercontent.com",
+                google_client_secret="oauth-client-secret",
+                signing_key="s" * 40,
+                allowed_emails=frozenset({"alice@example.test"}),
+                allowed_redirect_uris=("http://localhost:*/callback",),
+                state_dir=Path(temporary) / "state",
+                bearer_enabled=True,
+                bearer_username="alice@example.test",
+                bearer_token_digest=hashlib.sha256(token_value.encode("ascii")).digest(),
+                allow_bearer_http=True,
+            )
+            provider = MCPGoogleProvider(config)
+            token = asyncio.run(provider.verify_token(token_value))
+            self.assertIsNotNone(token)
+            assert token is not None
+            self.assertEqual(token.client_id, "matlock-static-bearer")
+            self.assertEqual(
+                token.scopes,
+                ["openid", "https://www.googleapis.com/auth/userinfo.email"],
+            )
+            paths = {route.path for route in provider.get_routes("/mcp")}
+            self.assertIn("/.well-known/oauth-authorization-server", paths)
+
+    def test_rotated_token_rejects_previous_credential(self) -> None:
+        original_value = "original_token-0123456789abcdefg"
+        rotated_value = "rotated_token-0123456789abcdefgh"
+        config = MCPServerConfig(
+            base_url="http://127.0.0.1:8081",
+            google_enabled=False,
+            bearer_enabled=True,
+            bearer_username="alice@example.test",
+            bearer_token_digest=hashlib.sha256(original_value.encode("ascii")).digest(),
+            allow_bearer_http=True,
+        )
+        original_provider = MCPBearerProvider(config)
+        self.assertIsNotNone(asyncio.run(original_provider.verify_token(original_value)))
+
+        rotated_provider = MCPBearerProvider(
+            replace(
+                config,
+                bearer_token_digest=hashlib.sha256(rotated_value.encode("ascii")).digest(),
+            )
+        )
+        self.assertIsNone(asyncio.run(rotated_provider.verify_token(original_value)))
+        self.assertIsNotNone(asyncio.run(rotated_provider.verify_token(rotated_value)))
 
     def test_redirect_allowlist_accepts_only_exact_or_local_wildcard_urls(self) -> None:
         patterns = (

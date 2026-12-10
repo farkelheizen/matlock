@@ -203,6 +203,7 @@ class MCPControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(current_principal.get())
         event = json.loads(events.getvalue())
         self.assertEqual(event["outcome"], "success")
+        self.assertEqual(event["auth_method"], "google")
         self.assertNotIn("opaque", events.getvalue())
         self.assertNotIn("rewritten", events.getvalue())
 
@@ -452,7 +453,7 @@ class MCPControlTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RollingLimiterTests(unittest.TestCase):
-    def test_limit_is_per_issuer_and_expires_after_one_minute(self) -> None:
+    def test_limit_is_shared_by_canonical_user_across_issuers(self) -> None:
         now = [100.0]
         limiter = RollingLimiter(1, clock=lambda: now[0])
         first = Principal("alice@example.test", "https://accounts.google.com")
@@ -460,6 +461,7 @@ class RollingLimiterTests(unittest.TestCase):
         limiter.check(first)
         with self.assertRaisesRegex(MCPCallRejected, "rate_limited"):
             limiter.check(first)
-        limiter.check(other_issuer)
+        with self.assertRaisesRegex(MCPCallRejected, "rate_limited"):
+            limiter.check(other_issuer)
         now[0] += 61
         limiter.check(first)

@@ -4,8 +4,9 @@
 
 - Local search, ingest, scan, and document writes require `auth.trusted_local = true`. This is a
   trust decision for the local process, not authentication. MCP rejects that
-  mode and requires configured Google authentication, user-role mappings, and
-  ACL rules.
+  mode and requires at least one configured remote authentication method,
+  user-role mappings, and ACL rules. Google remains the default; optional
+  static bearer authentication maps all token holders to one configured user.
 - Remote authorization defaults to deny; explicit deny takes precedence.
   Search results require both search and read permission. Never treat a tunnel
   or forwarded identity header as a substitute for application authentication.
@@ -27,6 +28,33 @@ a committed write may remain hidden until indexing and required scans finish.
 The scanner processes document bodies and chunks, **not** paths, frontmatter,
 or virtual metadata. Protect those separately using ACLs, policy, and trusted
 hooks. No scanner can guarantee detection of all secrets.
+
+## Static bearer limitations
+
+A static bearer token is a shared credential, not an individual login. Anyone
+who obtains it acts as its single configured `[auth.users]` identity and is
+limited by that identity's roles, ACLs, enabled tools, and the per-user rate
+limit. That limit applies to authenticated tool calls, not failed
+authentication attempts; there is no process-wide authentication lockout. Do
+not assume the public tunnel or edge limits failed attempts unless those
+deployment-specific protections are separately configured. Use Google OAuth
+when callers need independent login identity or per-person revocation. A
+removed user-role mapping causes future bearer requests to fail authorization;
+rotate the credential and restart the service to invalidate the previous
+token.
+
+Bearer-only mode does not publish OAuth/protected-resource discovery metadata.
+Clients must support setting `Authorization: Bearer <token>` directly; never
+put the token in a URL, tool argument, or log. Successful tool-call audit
+events record the mapped username and authentication method (`google` or
+`bearer`) along with the tool outcome, not the credential.
+
+Bearer authentication requires native TLS for the local listener unless
+`allow_bearer_http = true` explicitly permits a trusted loopback HTTP hop. A
+public HTTPS tunnel protects only the client-to-tunnel connection; it does not
+encrypt a separate plaintext tunnel-to-origin connection. Keep the listener
+loopback-only, protect TLS private keys and secret-manager access, and use
+native TLS whenever the local origin hop is not fully trusted.
 
 ## Operational care
 
