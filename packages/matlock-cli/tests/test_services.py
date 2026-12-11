@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fastmcp import Client
 from matlock_cli import ConfigurationError, build_services, load_config
 from matlock_db import DatabaseConfig, RepositoryError, initialize_repository
 from matlock_history import HistoryError
 from matlock_models import SearchRequest
+from matlock_text import EmbeddingUnavailable
 
 
 class ServiceCompositionTests(unittest.TestCase):
@@ -89,6 +92,66 @@ class ServiceCompositionTests(unittest.TestCase):
         ):
             with build_services(config, load_embedding=False) as services:
                 self.assertIsNone(services.embedder)
+
+    def test_explicit_lexical_mode_starts_selected_tools_without_embedding_runtime(self) -> None:
+        token = "test_token-0.123456789012345678901234567890"
+        self.config_path.write_text(
+            f'[vault]\nroot = "{self.vault_root}"\nvault_id = "{self.vault_id}"\n'
+            '[database]\npath = "index.sqlite3"\n'
+            "[auth]\ntrusted_local = false\n"
+            '[auth.users]\n"alice@example.test" = ["reader"]\n'
+            "[mcp]\nenabled = true\ngoogle_enabled = false\nbearer_enabled = true\n"
+            'bearer_username = "alice@example.test"\nallow_bearer_http = true\n'
+            'base_url = "http://127.0.0.1:8081"\n'
+            'enabled_tools = ["vector_search", "semantic_search", "hybrid_knowledge_search"]\n'
+            "[embedding]\nenabled = false\n",
+            encoding="utf-8",
+        )
+        config = load_config(
+            self.config_path,
+            env={"MATLOCK_MCP_BEARER_TOKEN": token},
+        )
+        self.database_path.unlink()
+        repository = initialize_repository(config.database_config(self.vault_id))
+        repository.close()
+
+        with patch(
+            "matlock_cli.services.create_embedder",
+            side_effect=AssertionError("lexical mode must not initialize an embedder"),
+        ):
+            with build_services(config, include_mcp=True) as services:
+                self.assertIsNone(services.embedder)
+                self.assertFalse(services.vault.embedding_enabled)
+                assert services.mcp_server is not None
+
+                async def list_tools() -> set[str]:
+                    async with Client(services.mcp_server) as client:
+                        return {tool.name for tool in await client.list_tools()}
+
+                self.assertEqual(
+                    asyncio.run(list_tools()),
+                    {"vector_search", "semantic_search", "hybrid_knowledge_search"},
+                )
+
+    def test_neural_initialization_failure_remains_an_error(self) -> None:
+        self.config_path.write_text(
+            f'[vault]\nroot = "{self.vault_root}"\nvault_id = "{self.vault_id}"\n'
+            '[database]\npath = "index.sqlite3"\n'
+            "[auth]\ntrusted_local = true\n"
+            "[embedding]\nenabled = true\n",
+            encoding="utf-8",
+        )
+        config = load_config(self.config_path, env={})
+        self.database_path.unlink()
+        repository = initialize_repository(config.database_config(self.vault_id))
+        repository.close()
+
+        with patch(
+            "matlock_cli.services.create_embedder",
+            side_effect=EmbeddingUnavailable("model unavailable"),
+        ):
+            with self.assertRaisesRegex(EmbeddingUnavailable, "model unavailable"):
+                build_services(config)
 
 
 if __name__ == "__main__":

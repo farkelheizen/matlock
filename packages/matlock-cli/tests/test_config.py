@@ -74,6 +74,31 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(config.ingest.file_attempts, 4)
         self.assertEqual(config.database.path, (self.base / ".matlock/index.sqlite3").resolve())
 
+    def test_explicit_embedding_false_wins_but_omission_keeps_legacy_inference(self) -> None:
+        token = "test_token-0.123456789012345678901234567890"
+        selected_tool = 'enabled_tools = ["hybrid_knowledge_search"]\n'
+        self.write_config(
+            self.bearer_config(extra_mcp=selected_tool)
+            + "\n[embedding]\nenabled = false\n"
+        )
+        lexical = load_config(
+            self.config_path,
+            env={"MATLOCK_MCP_BEARER_TOKEN": token},
+        )
+        self.assertIsNone(lexical.embedding)
+        assert lexical.mcp is not None
+        self.assertIn("hybrid_knowledge_search", lexical.mcp.enabled_tools)
+        self.assertFalse(lexical.mcp.query_embedding_available)
+
+        self.write_config(self.bearer_config(extra_mcp=selected_tool))
+        legacy = load_config(
+            self.config_path,
+            env={"MATLOCK_MCP_BEARER_TOKEN": token},
+        )
+        self.assertIsNotNone(legacy.embedding)
+        assert legacy.mcp is not None
+        self.assertTrue(legacy.mcp.query_embedding_available)
+
     def test_state_and_history_defaults_and_validation(self) -> None:
         self.write_config('[vault]\nroot = "vault"\n[auth]\ntrusted_local = true\n')
         config = load_config(self.config_path, env={})

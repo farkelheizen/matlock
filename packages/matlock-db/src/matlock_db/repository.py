@@ -163,13 +163,10 @@ class SQLiteIndexRepository:
         try:
             version = schema_version(connection)
             if version == SCHEMA_VERSION:
-                metadata = validate_schema(
-                    connection,
-                    expected_vector_dimensions=config.vector_dimensions,
-                )
+                metadata = validate_schema(connection)
                 if not binding_only:
                     self._check_binding(metadata)
-                self._check_embedding_space(metadata)
+                self._check_embedding_compatibility(connection, metadata)
             elif version in LEGACY_SCHEMA_VERSIONS:
                 validate_legacy_shape(connection, version)
                 self._migration_required = True
@@ -188,11 +185,10 @@ class SQLiteIndexRepository:
         connection = self._connect(readonly=True)
         try:
             metadata = validate_schema(
-                connection,
-                expected_vector_dimensions=self.config.vector_dimensions,
+                connection
             )
             self._check_binding(metadata)
-            self._check_embedding_space(metadata)
+            self._check_embedding_compatibility(connection, metadata)
             self._migration_required = False
         finally:
             connection.close()
@@ -286,7 +282,7 @@ class SQLiteIndexRepository:
                     (vault_id,),
                 )
 
-        self._write(bind)
+        self._write(bind, allow_unbound=True)
         self._binding_only = False
         self.validate()
 
@@ -297,12 +293,9 @@ class SQLiteIndexRepository:
         snapshot: SQLiteReadSnapshot | None = None
         try:
             connection.execute("BEGIN")
-            metadata = validate_schema(
-                connection,
-                expected_vector_dimensions=self.config.vector_dimensions,
-            )
+            metadata = validate_schema(connection)
             self._check_binding(metadata)
-            self._check_embedding_space(metadata)
+            self._check_embedding_compatibility(connection, metadata)
             snapshot = SQLiteReadSnapshot(connection, self.config)
             yield snapshot
         except sqlite3.Error as exc:
@@ -350,6 +343,7 @@ class SQLiteIndexRepository:
         timestamp = _now()
 
         def replace(connection: sqlite3.Connection) -> None:
+            self._bind_embedding_identity(connection, document)
             old_rows = connection.execute(
                 "SELECT id FROM chunks WHERE source_path=?", (document.path,)
             ).fetchall()
@@ -766,6 +760,11 @@ class SQLiteIndexRepository:
             if version not in LEGACY_SCHEMA_VERSIONS:
                 raise SchemaError("Database is not using a supported legacy schema")
             validate_legacy_shape(connection, version)
+            metadata = {
+                str(row["key"]): str(row["value"])
+                for row in connection.execute("SELECT key,value FROM database_metadata")
+            }
+            self._check_embedding_compatibility(connection, metadata)
             if version == "1":
                 self._migrate_schema_one(connection, backfills)
             elif backfills:
@@ -901,6 +900,7 @@ class SQLiteIndexRepository:
         operation: Callable[[sqlite3.Connection], _T],
         *,
         allow_legacy: bool = False,
+        allow_unbound: bool = False,
     ) -> _T:
         self._ensure_open()
         if self._migration_required and not allow_legacy:
@@ -910,6 +910,19 @@ class SQLiteIndexRepository:
             connection = self._connect(readonly=False)
             try:
                 connection.execute("BEGIN IMMEDIATE")
+                if not allow_legacy:
+                    metadata = validate_schema(connection)
+                    self._check_embedding_compatibility(connection, metadata)
+                    if not self._binding_only and not allow_unbound:
+                        self._check_binding(metadata)
+                    connection.execute(
+                        "INSERT OR IGNORE INTO database_metadata(key,value) VALUES('index_mode',?)",
+                        (
+                            "fts_only"
+                            if self.config.vector_dimensions is None
+                            else "neural",
+                        ),
+                    )
                 result = operation(connection)
                 connection.commit()
                 return result
@@ -944,12 +957,9 @@ class SQLiteIndexRepository:
 
     def _validate_current(self, connection: sqlite3.Connection) -> dict[str, str]:
         self._ensure_operational()
-        metadata = validate_schema(
-            connection,
-            expected_vector_dimensions=self.config.vector_dimensions,
-        )
+        metadata = validate_schema(connection)
         self._check_binding(metadata)
-        self._check_embedding_space(metadata)
+        self._check_embedding_compatibility(connection, metadata)
         return metadata
 
     def _check_binding(self, metadata: Mapping[str, str]) -> None:
@@ -961,7 +971,140 @@ class SQLiteIndexRepository:
             self.config.embedding_space is not None
             and metadata.get("embedding_space") != self.config.embedding_space
         ):
-            raise VectorUnavailable("Index embedding space does not match configuration")
+            raise VectorUnavailable(
+                "Index embedding space is incompatible; select or initialize a separate index"
+            )
+
+    def _check_embedding_compatibility(
+        self, connection: sqlite3.Connection, metadata: Mapping[str, str]
+    ) -> None:
+        expected_mode = "fts_only" if self.config.vector_dimensions is None else "neural"
+        tables = _table_names(connection)
+        has_vectors = "vec_chunks" in tables
+        has_dimension = "vector_dimensions" in metadata
+        has_identity = any(
+            key in metadata
+            for key in ("embedding_identity", "embedding_model", "embedding_version")
+        )
+        neural_evidence = has_vectors or has_dimension or has_identity
+        inferred_mode = "neural" if neural_evidence else "fts_only"
+        stored_mode = metadata.get("index_mode")
+        if stored_mode not in (None, "fts_only", "neural"):
+            raise SchemaError("Index search mode metadata is invalid")
+        if stored_mode is not None and stored_mode != inferred_mode:
+            raise SchemaError("Index search mode metadata does not match its vector storage")
+        actual_mode = inferred_mode if stored_mode is None else stored_mode
+        if actual_mode != expected_mode:
+            raise VectorUnavailable(
+                f"Index is configured for {actual_mode} search; select or initialize a "
+                f"separate {expected_mode} index before writing"
+            )
+        if expected_mode == "neural":
+            if not has_vectors or metadata.get("vector_dimensions") != str(
+                self.config.vector_dimensions
+            ):
+                raise VectorUnavailable(
+                    "Index vector dimensions are incompatible; select or initialize a "
+                    "separate neural index"
+                )
+            self._check_embedding_space(metadata)
+            self._check_legacy_embedding_identity(connection, metadata)
+
+    def _check_legacy_embedding_identity(
+        self, connection: sqlite3.Connection, metadata: Mapping[str, str]
+    ) -> None:
+        expected_identity = self.config.embedding_identity
+        expected_model = self.config.embedding_model
+        expected_version = self.config.embedding_version
+        if expected_identity is not None and metadata.get("embedding_identity") not in (
+            None,
+            expected_identity,
+        ):
+            raise VectorUnavailable(
+                "Index embedding identity is incompatible; select or initialize a separate "
+                "neural index"
+            )
+        stored_model = metadata.get("embedding_model")
+        stored_version = metadata.get("embedding_version")
+        if (stored_model is None) != (stored_version is None):
+            raise SchemaError("Index embedding identity metadata is incomplete")
+        if metadata.get("embedding_identity") is not None and stored_model is None:
+            raise SchemaError("Index embedding identity metadata is incomplete")
+        if (
+            expected_model is not None
+            and stored_model is not None
+            and (stored_model, stored_version) != (expected_model, expected_version)
+        ):
+            raise VectorUnavailable(
+                "Index embedding model identity is incompatible; select or initialize a "
+                "separate neural index"
+            )
+        if metadata.get("embedding_identity") is None:
+            rows = connection.execute(
+                "SELECT DISTINCT embedding_model,embedding_version FROM source_documents"
+            ).fetchall()
+            identities = {(row[0], row[1]) for row in rows}
+            if identities and (
+                len(identities) != 1
+                or None in next(iter(identities))
+                or (
+                    stored_model is not None
+                    and next(iter(identities)) != (stored_model, stored_version)
+                )
+                or (
+                    expected_model is not None
+                    and next(iter(identities)) != (expected_model, expected_version)
+                )
+            ):
+                raise VectorUnavailable(
+                    "Legacy index embedding identity is missing, mixed, or incompatible; "
+                    "select or initialize a separate neural index"
+                )
+
+    def _bind_embedding_identity(
+        self, connection: sqlite3.Connection, document: IndexedDocument
+    ) -> None:
+        if self.config.vector_dimensions is None:
+            return
+        if document.embedding_model is None or document.embedding_version is None:
+            raise VectorUnavailable("Neural indexes require document embedding identity")
+        expected_pair = (self.config.embedding_model, self.config.embedding_version)
+        document_pair = (document.embedding_model, document.embedding_version)
+        if self.config.embedding_model is not None and document_pair != expected_pair:
+            raise VectorUnavailable(
+                "Document embedding identity does not match the configured neural index"
+            )
+        metadata = {
+            str(row[0]): str(row[1])
+            for row in connection.execute("SELECT key,value FROM database_metadata")
+        }
+        stored_pair = (metadata.get("embedding_model"), metadata.get("embedding_version"))
+        if stored_pair != (None, None) and stored_pair != document_pair:
+            raise VectorUnavailable(
+                "Document embedding identity does not match the existing neural index"
+            )
+        if (
+            self.config.embedding_identity is not None
+            and metadata.get("embedding_identity") not in (None, self.config.embedding_identity)
+        ):
+            raise VectorUnavailable(
+                "Document embedding identity does not match the existing neural index"
+            )
+        model = self.config.embedding_model or document.embedding_model
+        version = self.config.embedding_version or document.embedding_version
+        connection.execute(
+            "INSERT OR IGNORE INTO database_metadata(key,value) VALUES('embedding_model',?)",
+            (model,),
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO database_metadata(key,value) VALUES('embedding_version',?)",
+            (version,),
+        )
+        if self.config.embedding_identity is not None:
+            connection.execute(
+                "INSERT OR IGNORE INTO database_metadata(key,value) VALUES('embedding_identity',?)",
+                (self.config.embedding_identity,),
+            )
 
     def _assert_safe_database_path(self) -> None:
         path = self.config.path

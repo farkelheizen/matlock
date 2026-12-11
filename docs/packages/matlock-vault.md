@@ -9,6 +9,13 @@ Invalid paths, filter attributes, and limits raise `InvalidInput`, a
 `ModelValidationError` and `ValueError` subtype. Invalid pagination cursors
 raise `InvalidCursor`.
 
+The configured index mode, rather than temporary embedder availability,
+determines search behavior. In FTS-only mode, hybrid search uses the existing
+FTS candidate and visibility path; semantic-only and vector-only requests
+fail clearly. Index mode and embedding identity are checked before startup
+search and within write transactions, so incompatible changes require a
+separate index rather than in-place reuse.
+
 ## Search path patterns
 
 `SearchRequest.path_pattern` optionally restricts all search modes to one

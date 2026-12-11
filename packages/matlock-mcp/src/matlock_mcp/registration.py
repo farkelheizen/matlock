@@ -24,7 +24,7 @@ from matlock_vault import (
 from mcp.types import TextContent, ToolAnnotations
 from pydantic import Field
 
-from .config import ALL_TOOLS, ToolSelection
+from .config import ALL_TOOLS, VECTOR_TOOLS, ToolSelection
 from .controls import require_principal
 
 
@@ -48,11 +48,14 @@ def _candidate_result(candidate: SearchCandidate) -> dict[str, Any]:
 
 
 def _search_result(result: SearchResult) -> dict[str, object]:
+    if result.search_meta is None:
+        raise ValueError("search result is missing execution metadata")
     return {
         "results": [_candidate_result(candidate) for candidate in result.candidates],
         "total_count": result.total_count,
         "next_cursor": result.next_cursor,
         "truncated": result.truncated,
+        "search_meta": asdict(result.search_meta),
     }
 
 
@@ -399,8 +402,8 @@ def register_tools(
     ) -> dict[str, object]:
         (
             "Find authorized, current chunks by combining literal full-text "
-            "and semantic search with reciprocal-rank fusion. "
-            "Requires a configured query embedder. "
+            "and semantic search with reciprocal-rank fusion in neural mode; "
+            "in FTS-only mode, searches the literal full-text channel. "
             "Returns a page with `results`, `total_count`, `next_cursor` and `truncated`."
         )
         request = _search_request(
@@ -415,6 +418,18 @@ def register_tools(
             )
         )
         return _search_result(vault.search(request, require_principal()))
+
+    def get_search_capabilities() -> dict[str, object]:
+        """Return the selected server search channels without exposing index details."""
+        require_principal()
+        neural = vault.embedding_enabled
+        return {
+            "mode": "neural" if neural else "fts_only",
+            "semantic_matching": neural
+            and bool(selected & {"semantic_search", "hybrid_knowledge_search"}),
+            "vector_search": neural and bool(selected & VECTOR_TOOLS),
+            "hybrid_search": "hybrid_knowledge_search" in selected,
+        }
 
     def get_distinct_metadata(
         field: _MetadataField,
@@ -535,6 +550,7 @@ def register_tools(
             vector_search,
             semantic_search,
             hybrid_knowledge_search,
+            get_search_capabilities,
             get_distinct_metadata,
             get_distinct_metadata_strings,
             get_chunk,
@@ -548,6 +564,7 @@ def register_tools(
     read_only_tools = {
         "metadata_search",
         "full_text_search",
+        "get_search_capabilities",
         "vector_search",
         "semantic_search",
         "hybrid_knowledge_search",

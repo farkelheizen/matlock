@@ -15,4 +15,6 @@ The FTS result has `total_count` 1 and path `comet.md`; the metadata result has
 `total_count` 1 and path `telescope.md`. Both show complete JSON envelopes and
 may include body text and metadata. FTS and metadata work without an embedding
 model. [Semantic search](semantic-search.md) is a separate optional demo;
-vector mode also requires a vector and a matching embedding space.
+vector mode also requires a vector and a matching embedding space. In explicit
+FTS-only mode, hybrid search uses the same literal FTS channel and reports that
+execution mode; semantic and vector-only requests remain unavailable.

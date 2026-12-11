@@ -13,7 +13,7 @@ from matlock_auth import AuthService, OIDCConfig, OIDCVerifier, PrincipalResolve
 from matlock_mcp.config import ALL_TOOLS, MCPServerConfig, ToolSelection
 from matlock_mcp.controls import CallControls, RollingLimiter, current_principal
 from matlock_mcp.registration import register_tools
-from matlock_models import Chunk, Principal, SearchResult
+from matlock_models import Chunk, Principal, SearchMeta, SearchRequest, SearchResult
 from matlock_vault import DistinctMetadataResult, DocumentResult, WriteResult
 
 
@@ -73,6 +73,7 @@ class MCPRegistrationTests(unittest.TestCase):
         vault = Mock()
         vault.auth_service = auth
         vault.trusted_local = False
+        vault.embedding_enabled = False
         config = MCPServerConfig(
             base_url="https://mcp.example.test",
             google_client_id="client",
@@ -81,7 +82,7 @@ class MCPRegistrationTests(unittest.TestCase):
             allowed_emails=frozenset({"alice@example.test"}),
             allowed_redirect_uris=("http://localhost:*/callback",),
             state_dir=Path("/tmp/matlock-mcp-registration-test"),
-            enabled_tools=frozenset({"get_distinct_metadata_strings"}),
+            enabled_tools=frozenset({"get_search_capabilities"}),
         )
         server = FastMCP("registration-test", tasks=False)
         server.add_middleware(CallControls(server, auth, config, RollingLimiter(10)))
@@ -90,13 +91,13 @@ class MCPRegistrationTests(unittest.TestCase):
         async def call_without_identity() -> None:
             async with Client(server) as client:
                 await client.call_tool(
-                    "get_distinct_metadata_strings",
-                    {"field": "projects"},
+                    "get_search_capabilities",
+                    {},
                 )
 
         with self.assertRaises(ToolError):
             asyncio.run(call_without_identity())
-        vault.get_distinct_metadata_strings.assert_not_called()
+        vault.search.assert_not_called()
 
     def test_registered_tools_expose_hints_without_changing_schemas(self) -> None:
         auth = make_auth()
@@ -123,6 +124,9 @@ class MCPRegistrationTests(unittest.TestCase):
                     "phrase. Returns a page with `results`, `total_count`, "
                     "`next_cursor` and `truncated`."
                 ),
+                "get_search_capabilities": (
+                    "Return the selected server search channels without exposing index details."
+                ),
                 "vector_search": (
                     "Find authorized, current chunks using a vector in the "
                     "configured embedding space. Returns a page with `results`, "
@@ -136,8 +140,9 @@ class MCPRegistrationTests(unittest.TestCase):
                 ),
                 "hybrid_knowledge_search": (
                     "Find authorized, current chunks by combining literal "
-                    "full-text and semantic search with reciprocal-rank fusion. "
-                    "Requires a configured query embedder. Returns a page with "
+                    "full-text and semantic search with reciprocal-rank fusion "
+                    "in neural mode; in FTS-only mode, searches the literal "
+                    "full-text channel. Returns a page with "
                     "`results`, `total_count`, `next_cursor` and `truncated`."
                 ),
                 "get_distinct_metadata": (
@@ -194,6 +199,7 @@ class MCPRegistrationTests(unittest.TestCase):
             read_only = {
                 "metadata_search",
                 "full_text_search",
+                "get_search_capabilities",
                 "vector_search",
                 "semantic_search",
                 "hybrid_knowledge_search",
@@ -207,6 +213,7 @@ class MCPRegistrationTests(unittest.TestCase):
                     "metadata_filters", "attribute_filters", "limit", "cursor",
                     "path_pattern",
                 },
+                "get_search_capabilities": set(),
                 "full_text_search": {
                     "keyword_query", "metadata_filters", "attribute_filters",
                     "limit", "cursor", "path_pattern",
@@ -241,6 +248,7 @@ class MCPRegistrationTests(unittest.TestCase):
                     "metadata_filters": "object", "attribute_filters": "object",
                     "limit": "integer", "cursor": "string", "path_pattern": "string",
                 },
+                "get_search_capabilities": {},
                 "full_text_search": {
                     "keyword_query": "string", "metadata_filters": "object",
                     "attribute_filters": "object", "limit": "integer",
@@ -285,6 +293,7 @@ class MCPRegistrationTests(unittest.TestCase):
             }
             expected_required = {
                 "metadata_search": [],
+                "get_search_capabilities": [],
                 "full_text_search": ["keyword_query"],
                 "vector_search": ["vector", "embedding_space"],
                 "semantic_search": ["semantic_query"],
@@ -379,6 +388,7 @@ class MCPRegistrationTests(unittest.TestCase):
                     "hybrid_knowledge_search",
                 )
             }
+            expected_argument_descriptions["get_search_capabilities"] = {}
             expected_argument_descriptions["full_text_search"]["keyword_query"] = (
                 "Nonempty phrase to match as literal full text, not an FTS query expression."
             )
@@ -519,11 +529,28 @@ class MCPRegistrationTests(unittest.TestCase):
         vault = Mock()
         vault.auth_service = auth
         vault.trusted_local = False
-        vault.search.return_value = SearchResult((), 0)
+        vault.embedding_enabled = True
+
+        def search(request: SearchRequest, principal: Principal) -> SearchResult:
+            mode = request.mode
+            return SearchResult(
+                (),
+                0,
+                search_meta=SearchMeta(
+                    mode=mode,
+                    semantic_matching=(
+                        None if mode == "vector" else mode in ("semantic", "hybrid")
+                    ),
+                    vector_search=mode in ("vector", "semantic", "hybrid"),
+                ),
+            )
+
+        vault.search.side_effect = search
         selected = frozenset(
             {
                 "metadata_search",
                 "full_text_search",
+                "get_search_capabilities",
                 "semantic_search",
                 "vector_search",
                 "hybrid_knowledge_search",
@@ -556,6 +583,7 @@ class MCPRegistrationTests(unittest.TestCase):
                 {
                     "metadata_search",
                     "full_text_search",
+                    "get_search_capabilities",
                     "semantic_search",
                     "vector_search",
                     "hybrid_knowledge_search",
@@ -577,14 +605,60 @@ class MCPRegistrationTests(unittest.TestCase):
                 },
             )
             self.assertIsNotNone(result.structured_content)
+            self.assertEqual(
+                result.structured_content["search_meta"],
+                {
+                    "mode": "metadata",
+                    "semantic_matching": False,
+                    "vector_search": False,
+                },
+            )
 
-            await client.call_tool(
+            result = await client.call_tool(
                 "full_text_search", {"keyword_query": "needle", "path_pattern": "notes/**/*.md"}
             )
-            await client.call_tool(
+            self.assertEqual(
+                result.structured_content["search_meta"],
+                {
+                    "mode": "fts",
+                    "semantic_matching": False,
+                    "vector_search": False,
+                },
+            )
+            result = await client.call_tool("get_search_capabilities", {})
+            self.assertEqual(
+                result.structured_content,
+                {
+                    "mode": "neural",
+                    "semantic_matching": True,
+                    "vector_search": True,
+                    "hybrid_search": True,
+                },
+            )
+            vault.embedding_enabled = False
+            result = await client.call_tool("get_search_capabilities", {})
+            self.assertEqual(
+                result.structured_content,
+                {
+                    "mode": "fts_only",
+                    "semantic_matching": False,
+                    "vector_search": False,
+                    "hybrid_search": True,
+                },
+            )
+            vault.embedding_enabled = True
+            result = await client.call_tool(
                 "semantic_search", {"semantic_query": "meaning", "path_pattern": "notes/**/*.md"}
             )
-            await client.call_tool(
+            self.assertEqual(
+                result.structured_content["search_meta"],
+                {
+                    "mode": "semantic",
+                    "semantic_matching": True,
+                    "vector_search": True,
+                },
+            )
+            result = await client.call_tool(
                 "vector_search",
                 {
                     "vector": [1.0, 0.0],
@@ -592,8 +666,24 @@ class MCPRegistrationTests(unittest.TestCase):
                     "path_pattern": "notes/**/*.md",
                 },
             )
-            await client.call_tool(
+            self.assertEqual(
+                result.structured_content["search_meta"],
+                {
+                    "mode": "vector",
+                    "semantic_matching": None,
+                    "vector_search": True,
+                },
+            )
+            result = await client.call_tool(
                 "hybrid_knowledge_search", {"query": "combined", "path_pattern": "notes/**/*.md"}
+            )
+            self.assertEqual(
+                result.structured_content["search_meta"],
+                {
+                    "mode": "hybrid",
+                    "semantic_matching": True,
+                    "vector_search": True,
+                },
             )
 
         calls = vault.search.call_args_list

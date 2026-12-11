@@ -1,6 +1,6 @@
 # Matlock MCP tool reference
 
-This is the client-facing reference for the 13 tools registered by
+This is the client-facing reference for the 14 tools registered by
 [`matlock-mcp`](../../packages/matlock-mcp/src/matlock_mcp/registration.py).
 It records the current input types, requiredness, defaults, outputs, and
 tool-description/hint metadata. Schemas are generated from the Python function
@@ -9,10 +9,18 @@ serialized values in addition to the less-specific generated output schemas.
 
 ## Availability
 
-The default tool set contains 10 tools. The three embedding-backed tools
-(`vector_search`, `semantic_search`, and `hybrid_knowledge_search`) are
-available only when individually enabled and their embedding configuration is
-present. Servers can select any subset of the 13 registered tools.
+The default tool set contains 11 tools. Servers can select any subset of the
+14 registered tools. `get_search_capabilities` is included by default; an
+explicit `enabled_tools` list remains an exact allowlist and does not gain it
+automatically.
+
+`vector_search`, `semantic_search`, and `hybrid_knowledge_search` can be
+selected whether or not embedding is enabled. In explicit FTS-only mode,
+`vector_search` and `semantic_search` remain registered and return a clear
+unavailable error when called; `hybrid_knowledge_search` uses the existing FTS
+channel. Explicit `[embedding].enabled = false` takes precedence over selected
+vector tools. If that setting is omitted, selecting a vector tool retains the
+legacy implicit embedding enablement.
 
 ## Client-facing descriptions and hints
 
@@ -25,7 +33,7 @@ set `readOnlyHint=false`, `destructiveHint=true`, and `idempotentHint=false`.
 not replace authorization or validation.
 
 FastMCP infers an `outputSchema` of a generic object with arbitrary property
-values for the 11 tools returning `dict[str, object]`. `delete_document`
+values for the 12 tools returning `dict[str, object]`. `delete_document`
 returns an object whose values are booleans; `get_distinct_metadata_strings`
 returns `ToolResult` and has no inferred `outputSchema`. The serialized result
 shapes are documented below.
@@ -59,6 +67,15 @@ All five return the same object shape:
 | `total_count` | `integer` | Total matching count. |
 | `next_cursor` | `string \| null` | `null` when there is no next page. |
 | `truncated` | `boolean` | Whether results were truncated. |
+| `search_meta` | `Object` | Actual per-request search mode and channel metadata, including for empty pages. |
+
+`search_meta` contains:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `mode` | `string` | Actual executed mode: `metadata`, `fts`, `vector`, `semantic`, or `hybrid`. |
+| `semantic_matching` | `boolean \| null` | `true` for server-generated neural vector queries; `false` for metadata/FTS-only execution; `null` when caller-vector semantic provenance is unknown. |
+| `vector_search` | `boolean` | Whether this request executed the vector channel, independent of whether it returned a hit. |
 
 Each `SearchHit` has:
 
@@ -130,12 +147,15 @@ with the configured server-side embedder. Returns a page with `results`,
 
 **Returns:** The shared search result object.
 
+In FTS-only mode, the selected tool remains registered and returns a clear
+unavailable error when called.
+
 ### `hybrid_knowledge_search`
 
 **Description:** “Find authorized, current chunks by combining literal
-full-text and semantic search with reciprocal-rank fusion. Requires a
-configured query embedder. Returns a page with `results`, `total_count`,
-`next_cursor` and `truncated`.”
+full-text and semantic search with reciprocal-rank fusion in neural mode; in
+FTS-only mode, searches the literal full-text channel. Returns a page with
+`results`, `total_count`, `next_cursor` and `truncated.”
 
 | Argument | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -144,7 +164,31 @@ configured query embedder. Returns a page with `results`, `total_count`,
 
 **Returns:** The shared search result object.
 
+In FTS-only mode, `search_meta.mode` is `fts`, `semantic_matching` is `false`,
+and `vector_search` is `false`; the result is not reciprocal-rank fusion.
+
 ## Metadata and read tools
+
+### `get_search_capabilities`
+
+**Description:** “Return the selected server search channels without exposing
+index details.”
+
+No arguments. This authenticated, read-only tool reports selected server
+capabilities, not document authorization or index completeness:
+
+| Field | Type | Values/meaning |
+| --- | --- | --- |
+| `mode` | `string` | `fts_only` or `neural`, based on configured mode. |
+| `semantic_matching` | `boolean` | True when neural mode is active and semantic or hybrid search is selected. |
+| `vector_search` | `boolean` | True when neural mode is active and vector, semantic, or hybrid search is selected. |
+| `hybrid_search` | `boolean` | True when hybrid search is selected, in either mode. |
+
+It uses the normal authentication, principal, hook, rate-limit, and error
+controls. It does not expose paths, model names, dimensions, library or OS
+versions, URLs, ports, environment variables, secrets, document counts, or
+index contents. Use per-call `search_meta` to determine how a specific request
+actually ran.
 
 ### `get_distinct_metadata`
 

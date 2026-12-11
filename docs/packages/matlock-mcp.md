@@ -24,6 +24,14 @@ The authenticated `get_distinct_metadata_strings` tool accepts one required
 elements from array-valued metadata. Non-string elements are ignored; the tool
 does not expose pagination or an object envelope.
 
+The authenticated, read-only `get_search_capabilities` tool takes no
+arguments. It reports the configured search mode and selected semantic,
+vector, and hybrid capabilities without exposing index or environment details.
+It is in the default tool set, but explicit `enabled_tools` lists remain
+unchanged. Each of the five search tools also returns `search_meta` describing
+the actual per-request mode and channel use; caller-supplied vector provenance
+is reported as unknown rather than asserted.
+
 ## Document writes
 
 `put_document_metadata` requires `path`, `expected_version`, and exactly one

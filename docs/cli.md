@@ -72,8 +72,14 @@ repeatable `--metadata-filter KEY=TOML_VALUE` and
 mode; see [path-pattern syntax and performance](packages/matlock-vault.md#search-path-patterns).
 Vector mode takes repeated `--vector FLOAT` plus an embedding space from
 `--embedding-space` or configuration; these flags are invalid for other modes.
-Semantic and hybrid modes need an enabled compatible embedder; attribute
-filters must be allowlisted. Example:
+Semantic mode needs an enabled compatible embedder. Hybrid mode uses the
+semantic and FTS channels in neural mode, and falls back to the existing FTS
+channel in FTS-only mode. Explicit `[embedding] enabled = false` avoids
+constructing or downloading a model/tokenizer even when vector tools are
+selected; omission preserves legacy tool-driven enablement. Attribute filters
+must be allowlisted. Index mode/model/dimension changes require a separate
+database, initialization, ingestion, and review of the ingestion report; see
+[configuration](configuration.md#tables-and-defaults). Example:
 
 ```sh
 matlock --config matlock.toml search --mode metadata --metadata-filter "category='observation'"

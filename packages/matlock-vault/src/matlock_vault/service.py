@@ -34,6 +34,7 @@ from matlock_models import (
     ResourceScope,
     SearchCandidate,
     SearchChannel,
+    SearchMeta,
     SearchRequest,
     SearchResult,
     canonical_relative_path,
@@ -116,6 +117,7 @@ class VaultService:
         trusted_local: bool = False,
         text_config: TextConfig | None = None,
         query_embedder: Embedder | None = None,
+        embedding_enabled: bool | None = None,
         embedding_space: str | None = None,
         freshness_budget: FreshnessBudget | None = None,
         disclosure_policy: ScanDisclosurePolicy | None = None,
@@ -150,11 +152,16 @@ class VaultService:
             not isinstance(embedding_space, str) or not embedding_space.strip()
         ):
             raise VaultConfigurationError("query embedding requires a configured embedding_space")
+        if embedding_enabled is None:
+            embedding_enabled = query_embedder is not None or embedding_space is not None
+        if not isinstance(embedding_enabled, bool):
+            raise TypeError("embedding_enabled must be a bool or None")
         if embedding_space is not None and (
             not isinstance(embedding_space, str) or not embedding_space.strip()
         ):
             raise VaultConfigurationError("embedding_space must be a non-empty string")
         self.query_embedder = query_embedder
+        self.embedding_enabled = embedding_enabled
         self.embedding_space = embedding_space
         configured_budget = FreshnessBudget() if freshness_budget is None else freshness_budget
         self._freshness_limits = (
@@ -610,8 +617,16 @@ class VaultService:
         if request.limit > _MAX_LIMIT:
             raise InvalidInput(f"limit must not exceed {_MAX_LIMIT}")
         self._validate_attribute_filters(request.attribute_filters)
+        if request.mode in ("vector", "semantic") and not self.embedding_enabled:
+            raise VaultConfigurationError(
+                f"{request.mode} search is unavailable in FTS-only mode; "
+                "select a separately initialized neural index"
+            )
+        effective_mode = request.mode
+        if request.mode == "hybrid" and not self.embedding_enabled:
+            effective_mode = "fts"
         search_request = request
-        if request.mode in ("semantic", "hybrid") and request.query_vector is None:
+        if effective_mode in ("semantic", "hybrid") and request.query_vector is None:
             if self.query_embedder is None or self.embedding_space is None:
                 raise VaultConfigurationError(
                     "semantic search requires a query embedder and embedding_space"
@@ -629,15 +644,22 @@ class VaultService:
         fingerprint_request = asdict(normalized_request)
         if normalized_request.path_pattern is None:
             fingerprint_request.pop("path_pattern")
+        if request.mode == "hybrid":
+            fingerprint_request["effective_mode"] = effective_mode
         fingerprint = self._cursor_fingerprint("search", fingerprint_request, principal)
         offset = self._request_offset(request.offset, request.cursor, fingerprint)
         budget = self._new_budget()
         with self.repository.read_snapshot() as snapshot:
+            channels = (
+                (SearchChannel.FTS,)
+                if effective_mode == "fts"
+                else self._channels(request.mode)
+            )
             candidates_by_channel = tuple(
                 self._eligible_channel(snapshot, normalized_request, channel, principal, budget)
-                for channel in self._channels(request.mode)
+                for channel in channels
             )
-            if request.mode == "hybrid":
+            if effective_mode == "hybrid":
                 candidates = self._fuse(candidates_by_channel)
             else:
                 candidates = candidates_by_channel[0]
@@ -647,7 +669,23 @@ class VaultService:
                 if offset + request.limit < len(candidates)
                 else None
             )
-        return SearchResult(tuple(page), len(candidates), next_cursor, False)
+        if effective_mode in ("metadata", "fts"):
+            semantic_matching: bool | None = False
+        elif request.query_vector is not None or request.mode == "vector":
+            semantic_matching = None
+        else:
+            semantic_matching = True
+        return SearchResult(
+            tuple(page),
+            len(candidates),
+            next_cursor,
+            False,
+            SearchMeta(
+                mode=effective_mode,
+                semantic_matching=semantic_matching,
+                vector_search=effective_mode in ("vector", "semantic", "hybrid"),
+            ),
+        )
 
     @staticmethod
     def _metadata_value(metadata: JSONObject, field: str) -> JSONValue | _MissingValue:

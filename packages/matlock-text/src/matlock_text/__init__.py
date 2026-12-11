@@ -16,7 +16,7 @@ from .errors import (
     TextTooLarge,
     TokenLimitError,
 )
-from .fingerprint import processing_fingerprint
+from .fingerprint import embedding_identity_fingerprint, processing_fingerprint
 from .markdown import parse_body, parse_markdown, parse_metadata_text, serialize_markdown
 from .tokenizer import KeywordTokenizer, Tokenizer
 
@@ -37,6 +37,7 @@ __all__ = [
     "Tokenizer",
     "chunk_markdown",
     "create_embedder",
+    "embedding_identity_fingerprint",
     "embed_query",
     "parse_body",
     "parse_markdown",

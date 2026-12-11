@@ -29,6 +29,7 @@ from matlock_models import (
     Principal,
     ResourceScope,
     SearchCandidate,
+    SearchMeta,
     SearchRequest,
 )
 from matlock_text import (
@@ -51,6 +52,7 @@ from matlock_vault import (
     ResourceExhausted,
     RestoreIndexError,
     ScanDisclosurePolicy,
+    VaultConfigurationError,
     VaultError,
     VaultService,
     VersionConflict,
@@ -128,6 +130,11 @@ class VaultTests(unittest.TestCase):
             auth_service,
             trusted_local=auth_service is None,
             query_embedder=query_embedder,
+            embedding_enabled=(
+                self.repository.config.vector_dimensions is not None
+                or query_embedder is not None
+                or embedding_space is not None
+            ),
             embedding_space=embedding_space,
             freshness_budget=freshness_budget,
             disclosure_policy=disclosure_policy,
@@ -199,6 +206,50 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(second_page.candidates[0].document.path, "c.md")
         with self.assertRaises(InvalidCursor):
             self.service.search(SearchRequest(mode="metadata", cursor="invalid"))
+
+    def test_lexical_hybrid_falls_back_to_fts_and_reports_empty_and_hit_modes(self) -> None:
+        self.add_document("notes/lexical.md", "starlight archive", {"topic": "sky"})
+        hit = self.service.search(
+            SearchRequest(
+                query="starlight archive",
+                mode="hybrid",
+                path_pattern="notes/**/*.md",
+            )
+        )
+        self.assertEqual(hit.total_count, 1)
+        self.assertEqual(hit.candidates[0].document.path, "notes/lexical.md")
+        self.assertEqual(
+            hit.search_meta,
+            SearchMeta(mode="fts", semantic_matching=False, vector_search=False),
+        )
+
+        empty = self.service.search(SearchRequest(query="missing phrase", mode="hybrid"))
+        self.assertEqual(empty.total_count, 0)
+        self.assertEqual(
+            empty.search_meta,
+            SearchMeta(mode="fts", semantic_matching=False, vector_search=False),
+        )
+        metadata = self.service.search(
+            SearchRequest(mode="metadata", metadata_filters={"topic": "sky"})
+        )
+        self.assertEqual(metadata.search_meta.mode, "metadata")
+        self.assertFalse(metadata.search_meta.vector_search)
+        fts = self.service.search(SearchRequest(query="starlight archive", mode="fts"))
+        self.assertEqual(fts.search_meta.mode, "fts")
+
+    def test_lexical_mode_rejects_vector_and_semantic_search_explicitly(self) -> None:
+        for mode in ("vector", "semantic"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(
+                VaultConfigurationError, "unavailable in FTS-only mode"
+            ):
+                self.service.search(
+                    SearchRequest(
+                        query="meaning",
+                        mode=mode,
+                        query_vector=(1.0, 0.0) if mode == "vector" else None,
+                        embedding_space="untrusted",
+                    )
+                )
 
     def test_unfiltered_search_accepts_legacy_cursor(self) -> None:
         self.add_document("a.md", "one")
@@ -1029,6 +1080,9 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(result.candidates[0].document.path, expected.path)
         self.assertEqual(result.candidates[0].rank, 1)
         self.assertAlmostEqual(result.candidates[0].score, 2 / 61)
+        self.assertEqual(result.search_meta.mode, "hybrid")
+        self.assertIsNone(result.search_meta.semantic_matching)
+        self.assertTrue(result.search_meta.vector_search)
 
     def test_semantic_and_hybrid_queries_use_the_configured_embedder(self) -> None:
         self.repository.close()
@@ -1054,6 +1108,8 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(semantic.candidates[0].document.path, "a.md")
         self.assertEqual(hybrid.candidates[0].document.path, "a.md")
         self.assertEqual(embedder.queries, ["semantic phrase", "shared"])
+        self.assertTrue(semantic.search_meta.semantic_matching)
+        self.assertTrue(hybrid.search_meta.semantic_matching)
 
     def test_paged_semantic_and_hybrid_search_keep_visibility_and_ranking(self) -> None:
         self.repository.close()

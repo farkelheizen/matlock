@@ -12,7 +12,12 @@ from matlock_history import HistoryStore
 from matlock_ingest import IngestError, IngestPipeline, VaultWatcher
 from matlock_mcp import create_server
 from matlock_scan import ScanEngine
-from matlock_text import Embedder, create_embedder
+from matlock_text import (
+    Embedder,
+    EmbeddingSpace,
+    create_embedder,
+    embedding_identity_fingerprint,
+)
 from matlock_vault import RestoreIndexError, ScanDisclosurePolicy, VaultService
 
 from .config import AppConfig, ConfigurationError
@@ -69,14 +74,29 @@ def build_services(
             HistoryStore(config.state.directory / "history")
         )
         filesystem = stack.enter_context(VaultFS(config.vault.root))
-        repository = open_repository(config.database_config(config.vault.vault_id))
-        stack.callback(repository.close)
-
         embedder = (
             create_embedder(config.embedding)
             if config.embedding is not None and load_embedding is not False
             else None
         )
+        identity = None
+        embedding_model = None
+        embedding_version = None
+        if embedder is not None:
+            embedding_model = embedder.model_name
+            embedding_version = embedder.version
+            embedding_space = getattr(embedder, "embedding_space", None)
+            if isinstance(embedding_space, EmbeddingSpace):
+                identity = embedding_identity_fingerprint(embedding_space)
+        repository = open_repository(
+            config.database_config(
+                config.vault.vault_id,
+                embedding_identity=identity,
+                embedding_model=embedding_model,
+                embedding_version=embedding_version,
+            )
+        )
+        stack.callback(repository.close)
         auth: AuthService | None = None
         if config.auth.oidc is not None:
             auth = AuthService(
@@ -138,6 +158,7 @@ def build_services(
             trusted_local=config.auth.trusted_local,
             text_config=config.text,
             query_embedder=embedder,
+            embedding_enabled=config.embedding is not None,
             embedding_space=config.embedding_space,
             freshness_budget=config.freshness_budget,
             disclosure_policy=disclosure_policy,

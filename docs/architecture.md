@@ -11,6 +11,13 @@ Writes publish files atomically, but indexing and scanning are separate:
 new or changed content can remain unavailable until indexing, and any required
 scanning, catch up.
 
+Embedding is optional. Explicit FTS-only mode uses the existing FTS5 search
+path without constructing an embedding model or tokenizer; hybrid requests
+report that fallback rather than claiming semantic matching. The database
+validates its configured index mode and embedding identity before writes.
+Incompatible mode/model/dimension changes use a separately initialized and
+ingested database, preserving the existing index.
+
 The diagram shows direct Matlock dependencies. Names after arrows are
 abbreviated: `db`, `fs`, `text`, `auth`, and `history` mean the corresponding
 `matlock-` packages.

@@ -44,9 +44,17 @@ def create_server(
 ) -> FastMCP:
     selection = tool_selection(config)
     selected = selection.enabled_tools
-    if selected & VECTOR_TOOLS and vault.embedding_space != config.embedding_space:
+    if (
+        selected & VECTOR_TOOLS
+        and vault.embedding_enabled
+        and vault.embedding_space != config.embedding_space
+    ):
         raise ValueError("MCP and vault embedding spaces do not match")
-    if selected & {"semantic_search", "hybrid_knowledge_search"} and vault.query_embedder is None:
+    if (
+        selected & {"semantic_search", "hybrid_knowledge_search"}
+        and vault.embedding_enabled
+        and vault.query_embedder is None
+    ):
         raise ValueError("semantic tools require a configured vault query embedder")
     ordered_hooks = _validated_hooks(hooks)
     configure_safe_logging()
