@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "matlock-db"
-version = "3.4.0"
+version = "3.5.0"
 description = "SQLite repository implementation for Matlock 3"
 requires-python = ">=3.11"
 dependencies = [
-    "matlock-models==3.4.0",
+    "matlock-models==3.5.0",
     "sqlite-vec>=0.1.6",
 ]
 
