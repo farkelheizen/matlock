@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.5.0 (pending release)
+
 - Add explicit FTS-only search mode, preserve legacy implicit embedding enablement, report per-request search metadata, and expose authenticated search capabilities.
 
 ## 3.4.0 (pending release)
