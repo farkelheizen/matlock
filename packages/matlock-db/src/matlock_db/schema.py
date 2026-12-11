@@ -126,6 +126,22 @@ def create_schema(connection: sqlite3.Connection, config: DatabaseConfig) -> Non
             "INSERT INTO database_metadata(key, value) VALUES('vault_id', ?)",
             (config.vault_id,),
         )
+        connection.execute(
+            "INSERT INTO database_metadata(key,value) VALUES('index_mode',?)",
+            ("fts_only" if config.vector_dimensions is None else "neural",),
+        )
+        if config.embedding_identity is not None:
+            for key, value in (
+                ("embedding_identity", config.embedding_identity),
+                ("embedding_model", config.embedding_model),
+                ("embedding_version", config.embedding_version),
+            ):
+                if value is None:
+                    raise SchemaError("Incomplete configured embedding identity")
+                connection.execute(
+                    "INSERT INTO database_metadata(key,value) VALUES(?,?)",
+                    (key, value),
+                )
         if config.embedding_space is not None:
             connection.execute(
                 "INSERT INTO database_metadata(key,value) VALUES('embedding_space',?)",

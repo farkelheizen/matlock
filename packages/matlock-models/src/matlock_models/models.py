@@ -229,11 +229,27 @@ class CandidatePage:
 
 
 @dataclass(frozen=True, slots=True)
+class SearchMeta:
+    mode: Literal["metadata", "fts", "vector", "semantic", "hybrid"]
+    semantic_matching: bool | None
+    vector_search: bool
+
+    def __post_init__(self) -> None:
+        if self.mode not in ("metadata", "fts", "vector", "semantic", "hybrid"):
+            raise ValueError("unsupported search metadata mode")
+        if self.semantic_matching is not None and not isinstance(self.semantic_matching, bool):
+            raise ValueError("semantic_matching must be a bool or None")
+        if not isinstance(self.vector_search, bool):
+            raise ValueError("vector_search must be a bool")
+
+
+@dataclass(frozen=True, slots=True)
 class SearchResult:
     candidates: tuple[SearchCandidate, ...]
     total_count: int
     next_cursor: str | None = None
     truncated: bool = False
+    search_meta: SearchMeta | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "candidates", tuple(self.candidates))
@@ -246,6 +262,8 @@ class SearchResult:
         if not isinstance(self.truncated, bool):
             raise ValueError("truncated must be a bool")
         _optional_string(self.next_cursor, "next_cursor")
+        if self.search_meta is not None and not isinstance(self.search_meta, SearchMeta):
+            raise ValueError("search_meta must be SearchMeta or None")
 
 
 @dataclass(frozen=True, slots=True)

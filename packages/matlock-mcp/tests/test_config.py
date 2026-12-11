@@ -41,6 +41,7 @@ class MCPConfigTests(unittest.TestCase):
         self.assertIn(tool_name, ALL_TOOLS)
         self.assertIn(tool_name, DEFAULT_TOOLS)
         self.assertIn(tool_name, config().enabled_tools)
+        self.assertIn("get_search_capabilities", DEFAULT_TOOLS)
         self.assertEqual(
             tool_selection(config(enabled_tools=frozenset({tool_name}))).enabled_tools,
             frozenset({tool_name}),
@@ -114,26 +115,17 @@ class MCPConfigTests(unittest.TestCase):
                 )
             )
 
-    def test_semantic_and_vector_tool_prerequisites_are_checked(self) -> None:
-        with self.assertRaisesRegex(ValueError, "embedding_space"):
-            tool_selection(config(enabled_tools=frozenset({"vector_search"})))
-        with self.assertRaisesRegex(ValueError, "query embedding provider"):
-            tool_selection(
-                config(
-                    enabled_tools=frozenset({"semantic_search"}),
-                    embedding_space="demo-space",
-                )
-            )
+    def test_selected_vector_tools_remain_registered_without_embedding_config(self) -> None:
         selected = tool_selection(
             config(
-                enabled_tools=frozenset({"semantic_search", "vector_search"}),
-                embedding_space="demo-space",
-                query_embedding_available=True,
+                enabled_tools=frozenset(
+                    {"semantic_search", "vector_search", "hybrid_knowledge_search"}
+                ),
             )
         )
         self.assertEqual(
             selected.enabled_tools,
-            frozenset({"semantic_search", "vector_search"}),
+            frozenset({"semantic_search", "vector_search", "hybrid_knowledge_search"}),
         )
 
     def test_unknown_tools_and_untrusted_bind_addresses_are_rejected(self) -> None:

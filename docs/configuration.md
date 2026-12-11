@@ -73,6 +73,19 @@ configurable and retains its existing default.
 | `[mcp]` | `enabled = false`; `google_enabled = true`, `bearer_enabled = false`; `bearer_username`, `bearer_token_env = "MATLOCK_MCP_BEARER_TOKEN"`, and `allow_bearer_http = false`; Google settings include `base_url`, `google_client_id`, `allowed_emails`, `allowed_redirect_uris`, and `state_dir`; also `enabled_tools`, `rate_limit_per_minute`, `max_argument_bytes`, and `name`. |
 | `[mcp.transport]` | `host = "127.0.0.1"`, `port = 8081`, `path = "/mcp"`, `max_request_bytes = 8388608`; optional paired `tls_certfile` and `tls_keyfile` paths enable native TLS. Host must be a loopback IP. |
 
+An explicit `[embedding] enabled = false` selects FTS-only mode even when
+vector, semantic, or hybrid MCP tools are selected. This mode does not construct
+or download an embedding model or tokenizer. The selected vector and semantic
+tools remain registered but return an unavailable error; hybrid search uses
+FTS. If `enabled` is omitted, selecting one of those tools preserves legacy
+implicit embedding enablement.
+
+Do not switch an existing database between FTS-only and neural modes or change
+its embedding model/dimensions in place. Configure a separate database path,
+run `matlock init` and `matlock ingest --once`, and review the ingestion report
+before using the new index. Scan-derived disclosure attributes belong to that
+separate index and may need to be scanned again before content becomes visible.
+
 The default MCP tool set includes `put_document_metadata` and
 `put_document_body`. Explicit `enabled_tools` lists do not gain additional
 tools automatically; include either name deliberately and configure suitable

@@ -48,6 +48,7 @@ class MCPServerTests(unittest.TestCase):
         vault.trusted_local = False
         vault.embedding_space = None
         vault.query_embedder = None
+        vault.embedding_enabled = False
         with tempfile.TemporaryDirectory() as temporary:
             server = create_server(
                 vault,
@@ -72,6 +73,7 @@ class MCPServerTests(unittest.TestCase):
         vault.trusted_local = False
         vault.embedding_space = None
         vault.query_embedder = None
+        vault.embedding_enabled = False
         with tempfile.TemporaryDirectory() as temporary:
             server = create_server(
                 vault,
@@ -92,13 +94,14 @@ class MCPServerTests(unittest.TestCase):
 
         self.assertEqual(asyncio.run(list_names()), {"metadata_search"})
 
-    def test_create_server_rejects_missing_query_embedding_before_startup(self) -> None:
+    def test_neural_server_rejects_missing_query_embedding(self) -> None:
         auth = auth_service()
         vault = Mock()
         vault.auth_service = auth
         vault.trusted_local = False
         vault.embedding_space = "demo-space"
         vault.query_embedder = None
+        vault.embedding_enabled = True
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(ValueError, "query embedder"):
                 create_server(
@@ -111,6 +114,35 @@ class MCPServerTests(unittest.TestCase):
                         enabled_tools=frozenset({"semantic_search"}),
                     ),
                 )
+
+    def test_lexical_server_registers_selected_neural_tools(self) -> None:
+        auth = auth_service()
+        vault = Mock()
+        vault.auth_service = auth
+        vault.trusted_local = False
+        vault.embedding_space = None
+        vault.query_embedder = None
+        vault.embedding_enabled = False
+        with tempfile.TemporaryDirectory() as temporary:
+            server = create_server(
+                vault,
+                auth,
+                server_config(
+                    Path(temporary) / "oauth-state",
+                    enabled_tools=frozenset(
+                        {"semantic_search", "vector_search", "hybrid_knowledge_search"}
+                    ),
+                ),
+            )
+
+        async def list_names() -> set[str]:
+            async with Client(server) as client:
+                return {tool.name for tool in await client.list_tools()}
+
+        self.assertEqual(
+            asyncio.run(list_names()),
+            {"semantic_search", "vector_search", "hybrid_knowledge_search"},
+        )
 
 
 if __name__ == "__main__":

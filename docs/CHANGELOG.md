@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 3.5.0 (pending release)
+
+- Add explicit FTS-only search mode, preserve legacy implicit embedding enablement, report per-request search metadata, and expose authenticated search capabilities.
+
 ## 3.4.0 (pending release)
 
 - Add optional static MCP bearer authentication for bearer-only and combined Google/bearer deployments, with mapped-user authorization, method auditing, loopback TLS, explicit HTTP opt-in, and enforcement of the documented 32-byte token minimum.

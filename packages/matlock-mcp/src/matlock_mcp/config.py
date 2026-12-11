@@ -12,6 +12,7 @@ ALL_TOOLS = frozenset(
     {
         "metadata_search",
         "full_text_search",
+        "get_search_capabilities",
         "vector_search",
         "semantic_search",
         "hybrid_knowledge_search",
@@ -29,6 +30,7 @@ DEFAULT_TOOLS = frozenset(
     {
         "metadata_search",
         "full_text_search",
+        "get_search_capabilities",
         "get_distinct_metadata",
         "get_distinct_metadata_strings",
         "get_chunk",
@@ -299,12 +301,4 @@ class MCPServerConfig:
 def tool_selection(config: MCPServerConfig) -> ToolSelection:
     if not isinstance(config, MCPServerConfig):
         raise TypeError("config must be an MCPServerConfig")
-    selected = config.enabled_tools
-    if selected & VECTOR_TOOLS and config.embedding_space is None:
-        raise ValueError("vector and semantic tools require an embedding_space")
-    if (
-        selected & {"semantic_search", "hybrid_knowledge_search"}
-        and not config.query_embedding_available
-    ):
-        raise ValueError("semantic and hybrid tools require a query embedding provider")
-    return ToolSelection(selected)
+    return ToolSelection(config.enabled_tools)

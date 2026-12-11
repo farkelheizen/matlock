@@ -139,7 +139,14 @@ class AppConfig:
     mcp: MCPServerConfig | None
     legacy_binding_confirmed: bool
 
-    def database_config(self, vault_id: str) -> DatabaseConfig:
+    def database_config(
+        self,
+        vault_id: str,
+        *,
+        embedding_identity: str | None = None,
+        embedding_model: str | None = None,
+        embedding_version: str | None = None,
+    ) -> DatabaseConfig:
         dimensions = None if self.embedding is None else self.embedding.dimensions
         space = None if self.embedding is None else self.embedding_space
         return DatabaseConfig(
@@ -149,6 +156,9 @@ class AppConfig:
             self.database.busy_retry_attempts,
             dimensions,
             space,
+            embedding_identity,
+            embedding_model,
+            embedding_version,
         )
 
 
@@ -425,7 +435,11 @@ def load_config(
     if "enabled_tools" not in mcp_table:
         mcp_tools = list(DEFAULT_TOOLS)
     embedding_enabled = _boolean(embedding_table, "enabled", False)
-    if mcp_enabled and set(mcp_tools) & VECTOR_TOOLS:
+    if (
+        mcp_enabled
+        and "enabled" not in embedding_table
+        and set(mcp_tools) & VECTOR_TOOLS
+    ):
         embedding_enabled = True
     embedding: EmbeddingConfig | None = None
     embedding_space: str | None = None

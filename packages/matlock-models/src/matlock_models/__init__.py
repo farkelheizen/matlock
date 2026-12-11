@@ -28,6 +28,7 @@ from .models import (
     ScanStatus,
     SearchCandidate,
     SearchChannel,
+    SearchMeta,
     SearchRequest,
     SearchResult,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "ScanStatus",
     "SearchCandidate",
     "SearchChannel",
+    "SearchMeta",
     "SearchRequest",
     "SearchResult",
     "canonical_relative_path",

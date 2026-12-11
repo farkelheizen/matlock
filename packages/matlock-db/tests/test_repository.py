@@ -16,6 +16,7 @@ from matlock_db import (
     RepositoryError,
     SchemaMigrationRequired,
     VaultBindingError,
+    VectorUnavailable,
     initialize_repository,
     open_repository,
     open_repository_for_binding,
@@ -141,6 +142,243 @@ class RepositoryTests(unittest.TestCase):
             connection.close()
         with self.assertRaises(VaultBindingError):
             open_repository(DatabaseConfig(self.path, "another-vault"))
+
+    def test_index_mode_changes_are_rejected_without_mutating_either_index(self) -> None:
+        neural = doc("neural.md", "preserved vector")
+        self.repository.replace_document(
+            neural,
+            [chunk(neural.path, 0, "preserved vector")],
+            [[1, 0]],
+        )
+        with self.assertRaisesRegex(VectorUnavailable, "separate fts_only index"):
+            open_repository(DatabaseConfig(self.path, "vault-test"))
+        with self.assertRaisesRegex(VectorUnavailable, "dimensions are incompatible"):
+            open_repository(
+                DatabaseConfig(
+                    self.path,
+                    "vault-test",
+                    vector_dimensions=3,
+                    embedding_space="test-space",
+                )
+            )
+        with self.repository.read_snapshot() as snapshot:
+            page = snapshot.search_candidates(
+                SearchRequest(
+                    mode="vector",
+                    query_vector=(1.0, 0.0),
+                    embedding_space="test-space",
+                ),
+                SearchChannel.VECTOR,
+                None,
+                10,
+            )
+            self.assertEqual([item.document.path for item in page.candidates], ["neural.md"])
+        lexical_path = Path(self.temp.name) / "lexical.sqlite3"
+        lexical = initialize_repository(DatabaseConfig(lexical_path, "vault-test"))
+        try:
+            with self.assertRaisesRegex(VectorUnavailable, "separate neural index"):
+                open_repository(
+                    DatabaseConfig(
+                        lexical_path,
+                        "vault-test",
+                        vector_dimensions=2,
+                        embedding_space="test-space",
+                    )
+                )
+            with lexical.read_snapshot() as snapshot:
+                self.assertIsNone(snapshot.get_document("neural.md"))
+        finally:
+            lexical.close()
+
+    def test_fts_index_with_embedding_space_label_remains_compatible(self) -> None:
+        path = Path(self.temp.name) / "fts-space-label.sqlite3"
+        config = DatabaseConfig(path, "vault-test", embedding_space="unused-label")
+        repository = initialize_repository(config)
+        repository.validate()
+        repository.close()
+        reopened = open_repository(config)
+        try:
+            reopened.validate()
+        finally:
+            reopened.close()
+
+    def test_legacy_migration_rejects_mode_change_before_writes(self) -> None:
+        neural = doc("legacy-neural.md", "preserved legacy vector")
+        self.repository.replace_document(
+            neural,
+            [chunk(neural.path, 0, "preserved legacy vector")],
+            [[1, 0]],
+        )
+        self.repository.close()
+        connection = sqlite3.connect(self.path)
+        try:
+            connection.execute(
+                "UPDATE database_metadata SET value='2' WHERE key='schema_version'"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        lexical = open_repository(DatabaseConfig(self.path, "vault-test"))
+        try:
+            with self.assertRaisesRegex(VectorUnavailable, "separate fts_only index"):
+                lexical.migrate_legacy_schema([])
+        finally:
+            lexical.close()
+        connection = sqlite3.connect(self.path)
+        try:
+            import sqlite_vec
+
+            connection.enable_load_extension(True)
+            try:
+                sqlite_vec.load(connection)
+            finally:
+                connection.enable_load_extension(False)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT value FROM database_metadata WHERE key='schema_version'"
+                ).fetchone()[0],
+                "2",
+            )
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM source_documents").fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM vec_chunks").fetchone()[0],
+                1,
+            )
+        finally:
+            connection.close()
+
+    def test_competing_neural_writer_cannot_change_bound_embedding_identity(self) -> None:
+        path = Path(self.temp.name) / "competing.sqlite3"
+        base = DatabaseConfig(path, "vault-test", vector_dimensions=2, embedding_space="shared")
+        initialized = initialize_repository(base)
+        initialized.close()
+        identity_a = DatabaseConfig(
+            path,
+            "vault-test",
+            vector_dimensions=2,
+            embedding_space="shared",
+            embedding_identity=digest("identity-a"),
+            embedding_model="model-a",
+            embedding_version="version-a",
+        )
+        identity_b = DatabaseConfig(
+            path,
+            "vault-test",
+            vector_dimensions=2,
+            embedding_space="shared",
+            embedding_identity=digest("identity-b"),
+            embedding_model="model-b",
+            embedding_version="version-b",
+        )
+        writer_a = open_repository(identity_a)
+        writer_b = open_repository(identity_b)
+        try:
+            document_a = replace(
+                doc("a.md", "identity A"),
+                embedding_model="model-a",
+                embedding_version="version-a",
+            )
+            writer_a.replace_document(document_a, [chunk("a.md", 0, "identity A")], [[1, 0]])
+            document_b = replace(
+                doc("b.md", "identity B"),
+                embedding_model="model-b",
+                embedding_version="version-b",
+            )
+            with self.assertRaisesRegex(VectorUnavailable, "incompatible"):
+                writer_b.replace_document(document_b, [chunk("b.md", 0, "identity B")], [[0, 1]])
+            with writer_a.read_snapshot() as snapshot:
+                self.assertIsNotNone(snapshot.get_document("a.md"))
+                self.assertIsNone(snapshot.get_document("b.md"))
+        finally:
+            writer_a.close()
+            writer_b.close()
+
+    def test_legacy_neural_index_requires_provable_compatible_identity(self) -> None:
+        legacy_path = Path(self.temp.name) / "legacy-compatible.sqlite3"
+        legacy = initialize_repository(
+            DatabaseConfig(
+                legacy_path,
+                "vault-test",
+                vector_dimensions=2,
+                embedding_space="test-space",
+            )
+        )
+        legacy.replace_document(
+            doc("legacy.md", "legacy"),
+            [chunk("legacy.md", 0, "legacy")],
+            [[1, 0]],
+        )
+        legacy.close()
+        with sqlite3.connect(legacy_path) as connection:
+            connection.execute(
+                "DELETE FROM database_metadata WHERE key IN "
+                "('index_mode','embedding_identity','embedding_model','embedding_version')"
+            )
+        compatible = open_repository(
+            DatabaseConfig(
+                legacy_path,
+                "vault-test",
+                vector_dimensions=2,
+                embedding_space="test-space",
+                embedding_identity=digest("legacy-identity"),
+                embedding_model="fake-model",
+                embedding_version="1",
+            )
+        )
+        compatible.close()
+
+        with sqlite3.connect(legacy_path) as connection:
+            connection.execute(
+                "UPDATE source_documents SET embedding_model=NULL,embedding_version=NULL"
+            )
+        with self.assertRaisesRegex(VectorUnavailable, "identity is missing"):
+            open_repository(
+                DatabaseConfig(
+                    legacy_path,
+                    "vault-test",
+                    vector_dimensions=2,
+                    embedding_space="test-space",
+                    embedding_identity=digest("legacy-identity"),
+                    embedding_model="fake-model",
+                    embedding_version="1",
+                )
+            )
+
+        mixed_path = Path(self.temp.name) / "legacy-mixed.sqlite3"
+        mixed = initialize_repository(
+            DatabaseConfig(
+                mixed_path,
+                "vault-test",
+                vector_dimensions=2,
+                embedding_space="test-space",
+            )
+        )
+        mixed.replace_document(doc("a.md", "a"), [chunk("a.md", 0, "a")], [[1, 0]])
+        mixed.replace_document(doc("b.md", "b"), [chunk("b.md", 0, "b")], [[0, 1]])
+        mixed.close()
+        with sqlite3.connect(mixed_path) as connection:
+            connection.execute(
+                "DELETE FROM database_metadata WHERE key IN "
+                "('index_mode','embedding_identity','embedding_model','embedding_version')"
+            )
+            connection.execute(
+                "UPDATE source_documents SET embedding_model='other-model' WHERE path='b.md'"
+            )
+        with self.assertRaisesRegex(VectorUnavailable, "identity is missing, mixed"):
+            open_repository(
+                DatabaseConfig(
+                    mixed_path,
+                    "vault-test",
+                    vector_dimensions=2,
+                    embedding_space="test-space",
+                    embedding_identity=digest("legacy-identity"),
+                    embedding_model="fake-model",
+                    embedding_version="1",
+                )
+            )
 
     def test_vector_candidates_materialize_each_document_once(self) -> None:
         first = replace(
