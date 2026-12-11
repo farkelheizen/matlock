@@ -122,9 +122,9 @@ class ServiceCompositionTests(unittest.TestCase):
             with build_services(config, include_mcp=True) as services:
                 self.assertIsNone(services.embedder)
                 self.assertFalse(services.vault.embedding_enabled)
-                assert services.mcp_server is not None
 
                 async def list_tools() -> set[str]:
+                    assert services.mcp_server is not None
                     async with Client(services.mcp_server) as client:
                         return {tool.name for tool in await client.list_tools()}
 
