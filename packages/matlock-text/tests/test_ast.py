@@ -26,3 +26,9 @@ def test_ast_supports_setext_and_validates_body() -> None:
         parse_markdown_ast("\ud800")
     with pytest.raises(TextTooLarge):
         parse_markdown_ast("abcd", TextConfig(max_body_bytes=3))
+
+
+def test_ast_rejects_excessive_nesting_instead_of_silently_truncating() -> None:
+    parse_markdown_ast("> " * 62 + "# title\n")
+    with pytest.raises(TextTooLarge, match="nesting"):
+        parse_markdown_ast("> " * 65 + "# title\n")

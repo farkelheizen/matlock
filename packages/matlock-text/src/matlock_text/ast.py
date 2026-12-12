@@ -59,7 +59,7 @@ def parse_markdown_ast(body: str, config: TextConfig | None = None) -> MarkdownN
     if body_size > config.max_body_bytes:
         raise TextTooLarge("document body exceeds its configured limit")
 
-    parser = MarkdownIt("commonmark", {"maxNesting": _MAX_NESTING})
+    parser = MarkdownIt("commonmark", {"maxNesting": _MAX_NESTING + 1})
     root = _Node("document")
     count = 0
 
@@ -67,6 +67,8 @@ def parse_markdown_ast(body: str, config: TextConfig | None = None) -> MarkdownN
         nonlocal count
         stack = [parent]
         for token in tokens:
+            if token.level >= _MAX_NESTING:
+                raise TextTooLarge("Markdown AST exceeds its nesting limit")
             if token.nesting == -1:
                 if len(stack) == 1:
                     raise InvalidMarkdown("unbalanced Markdown parser output")
