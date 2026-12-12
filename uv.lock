@@ -1348,6 +1348,7 @@ name = "matlock-text"
 version = "3.5.0"
 source = { editable = "packages/matlock-text" }
 dependencies = [
+    { name = "markdown-it-py" },
     { name = "matlock-models" },
     { name = "pyyaml" },
 ]
@@ -1361,6 +1362,7 @@ embedding = [
 [package.metadata]
 requires-dist = [
     { name = "fastembed", marker = "extra == 'embedding'", specifier = ">=0.6" },
+    { name = "markdown-it-py", specifier = ">=4.3,<5" },
     { name = "matlock-models", editable = "packages/matlock-models" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "tokenizers", marker = "extra == 'embedding'", specifier = ">=0.20" },
