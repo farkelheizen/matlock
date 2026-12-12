@@ -100,6 +100,16 @@ class AttributeHookOptions:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtractorOptions:
+    hook: str
+    record_type: str
+    parser_id: str
+    parser_version: str
+    table: str
+    auto_create: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ScanOptions:
     enabled: bool
     config: ScannerConfig
@@ -134,6 +144,7 @@ class AppConfig:
     auth: AuthOptions
     scan: ScanOptions
     hooks: HookReferences
+    extractors: tuple[ExtractorOptions, ...]
     freshness_budget: FreshnessBudget
     attribute_filter_allowlist: Mapping[str, tuple[str, ...]]
     mcp: MCPServerConfig | None
@@ -333,6 +344,7 @@ def load_config(
             "queue_poll_interval",
             "chunking",
             "hooks",
+            "extractors",
         },
         "ingest",
     )
@@ -742,6 +754,7 @@ def load_config(
         auth=auth,
         scan=scan,
         hooks=hook_references,
+        extractors=_extractor_options(ingest_table.get("extractors", [])),
         freshness_budget=freshness_budget,
         attribute_filter_allowlist=MappingProxyType(allowlist),
         mcp=mcp,
@@ -1120,6 +1133,41 @@ def _read_acl_file(path: Path) -> list[ACLRule]:
         raise ConfigurationError(f"Invalid ACL TOML: {exc}") from exc
     _reject_unknown(raw, {"rules"}, "ACL root")
     return _load_acl_rules(raw.get("rules", []), "rules")
+
+
+def _extractor_options(value: object) -> tuple[ExtractorOptions, ...]:
+    if not isinstance(value, list):
+        raise ConfigurationError("ingest.extractors must be an array of tables")
+    result: list[ExtractorOptions] = []
+    for position, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise ConfigurationError(f"ingest.extractors[{position}] must be a table")
+        _reject_unknown(
+            item,
+            {"hook", "record_type", "parser_id", "parser_version", "table", "auto_create"},
+            "ingest.extractors",
+        )
+        hook = _hook_reference(_string(item, "hook", ""), "ingest.extractors.hook")
+        record_type = _hook_reference(
+            _string(item, "record_type", ""), "ingest.extractors.record_type"
+        )
+        if hook is None or record_type is None:
+            raise ConfigurationError("extractor hook and record_type must be configured")
+        result.append(
+            ExtractorOptions(
+                hook,
+                record_type,
+                _string(item, "parser_id", ""),
+                _string(item, "parser_version", ""),
+                _string(item, "table", ""),
+                _boolean(item, "auto_create", False),
+            )
+        )
+    if len({item.parser_id for item in result}) != len(result):
+        raise ConfigurationError("extractor parser IDs must be unique")
+    if len({item.table.lower() for item in result}) != len(result):
+        raise ConfigurationError("extractor table names must be unique")
+    return tuple(result)
 
 
 def _attribute_hook_options(value: object) -> tuple[AttributeHookOptions, ...]:

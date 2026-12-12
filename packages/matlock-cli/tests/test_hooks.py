@@ -64,6 +64,35 @@ class HookLoaderTests(unittest.TestCase):
         )
         self.assertEqual(bundle.scan_fingerprints, {})
 
+    def test_loads_typed_sub_document_extractor(self) -> None:
+        self.module_path.write_text(
+            "from dataclasses import dataclass\n"
+            "@dataclass\n"
+            "class Record:\n"
+            "    sub_document_id: str\n"
+            "    title: str\n"
+            "def extract(ast):\n"
+            "    return [Record('root', 'title')]\n",
+            encoding="utf-8",
+        )
+        importlib.invalidate_caches()
+        config = self.config(
+            "[[ingest.extractors]]\n"
+            f'hook = "{self.module_name}:extract"\n'
+            f'record_type = "{self.module_name}:Record"\n'
+            'parser_id = "headings"\n'
+            'parser_version = "1"\n'
+            'table = "headings"\n'
+            "auto_create = true\n"
+        )
+        bundle = load_user_hooks(config)
+        self.assertEqual(len(bundle.extractors), 1)
+        self.assertEqual(bundle.extractors[0].definition.parser_name, "headings")
+        self.assertEqual(
+            [field.name for field in bundle.extractors[0].definition.fields],
+            ["sub_document_id", "title"],
+        )
+
     def test_rejects_incompatible_signature_and_sync_async_mismatch(self) -> None:
         config = self.config(f'[ingest.hooks]\nmetadata = "{self.module_name}:invalid_signature"\n')
         with self.assertRaisesRegex(HookLoadError, "incompatible signature"):

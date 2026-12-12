@@ -65,6 +65,7 @@ configurable and retains its existing default.
 | `[text]` | `max_file_bytes = 1310720`, `max_frontmatter_bytes = 262144`, `max_metadata_bytes = 65536`, `max_body_bytes = 1048576`, `max_depth = 16`. |
 | `[ingest]` | `reconciliation_interval = 300`, `file_attempts = 3`, `backoff_base = 1`, `backoff_cap = 30`, `coalesce_window = 0.2`, `queue_poll_interval = 0.5`; durations are seconds. |
 | `[ingest.chunking]` | `target_tokens = 400`, `max_tokens = 512`, `overlap_tokens = 50`; overlap must be smaller than target, and target no greater than maximum. |
+| `[[ingest.extractors]]` | Optional typed Markdown extraction hook, record type, parser identity/version, SQLite table, and `auto_create` (default `false`); see below. |
 | `[embedding]` | `enabled = false`; optional `model_name`, `dimensions`, `max_input_tokens`, `cache_dir`, `space`. Defaults when enabled are `BAAI/bge-small-en-v1.5`, 384 dimensions, and 512 input tokens; default space is model name. |
 | `[auth]` | `trusted_local = false`; remote settings include `issuer`, `audience`, `discovery_url`, `jwks_uri`, `jwks_ttl_seconds`, `identity_ttl_seconds`, `policy_path`, and `rules`. Google is the supported OIDC provider; MCP also supports an optional static bearer method. |
 | `[auth.users]` | Maps verified user names to arrays of roles. |
@@ -72,6 +73,65 @@ configurable and retains its existing default.
 | `[vault.policy]` | `freshness_max_bytes = 67108864`, `freshness_max_files = 10000`, and `attribute_filter_allowlist`. |
 | `[mcp]` | `enabled = false`; `google_enabled = true`, `bearer_enabled = false`; `bearer_username`, `bearer_token_env = "MATLOCK_MCP_BEARER_TOKEN"`, and `allow_bearer_http = false`; Google settings include `base_url`, `google_client_id`, `allowed_emails`, `allowed_redirect_uris`, and `state_dir`; also `enabled_tools`, `rate_limit_per_minute`, `max_argument_bytes`, and `name`. |
 | `[mcp.transport]` | `host = "127.0.0.1"`, `port = 8081`, `path = "/mcp"`, `max_request_bytes = 8388608`; optional paired `tls_certfile` and `tls_keyfile` paths enable native TLS. Host must be a loopback IP. |
+
+## Sub-document extractors
+
+Each configured synchronous hook receives an immutable Markdown AST and returns
+a list of instances of its configured dataclass. Its annotations define SQLite
+columns: `str`, `int`, `float`, `bool`, and nullable forms such as
+`str | None` are supported. Include a non-null `sub_document_id: str`; IDs must
+be unique for that document and extractor version. Return an empty list for
+zero items. Hooks are trusted Python code, not sandboxed, and must be
+deterministic and independent of file path and external state.
+
+```toml
+[[ingest.extractors]]
+hook = "matlock_ingest.header_parser_example:extract"
+record_type = "matlock_ingest.header_parser_example:Header"
+parser_id = "header-parser-example"
+parser_version = "0.1.2"
+table = "headers"
+auto_create = true
+```
+
+The CLI loads hooks and derives column metadata; database code owns SQL and
+transactions. `auto_create = true` creates a missing compatible table;
+otherwise it must already exist. Existing incompatible tables are rejected,
+not modified. A parser ID stays bound to its table. Give each extractor a
+distinct parser ID and table, and change `parser_version` when its code,
+record schema, or output-affecting parser semantics change. The stored
+implementation fingerprint enforces this for detected changes.
+
+For a pre-created header table, use SQLite DDL such as the following after
+initializing the index and set `auto_create = false`:
+
+```sql
+CREATE TABLE headers (
+    doc_sha256 TEXT NOT NULL,
+    parser_name TEXT NOT NULL,
+    parser_version TEXT NOT NULL,
+    sub_document_id TEXT NOT NULL,
+    parent_header_id TEXT,
+    header_text TEXT NOT NULL,
+    level INTEGER NOT NULL,
+    ord_pos INTEGER NOT NULL,
+    PRIMARY KEY (doc_sha256, parser_name, parser_version, sub_document_id),
+    FOREIGN KEY (doc_sha256, parser_name, parser_version)
+        REFERENCES sub_document_versions(doc_sha256, parser_name, parser_version)
+        ON DELETE CASCADE
+);
+```
+
+The stored `parser_name` is the configured `parser_id`. Integers are signed
+64-bit; floats must be finite. Text fields are limited to 1 MiB and IDs to
+512 UTF-8 bytes. An extractor may return at most 100,000 records.
+
+Versions are cached by raw-file SHA-256, parser ID and parser version, including
+empty results. A change to an extractor's configuration forces re-indexing;
+reverting identical content can reuse cached output. Errors preserve the last
+complete index state. Old versions can contain sensitive derived data after
+the file changes or is deleted: protect the index and its backups accordingly.
+The [header demo](demos/sub-document-headers.md) demonstrates the feature.
 
 An explicit `[embedding] enabled = false` selects FTS-only mode even when
 vector, semantic, or hybrid MCP tools are selected. This mode does not construct

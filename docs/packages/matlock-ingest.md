@@ -10,3 +10,9 @@ The CLI loads optional metadata hooks and passes them in; this package does not
 load deployment hooks by name. When configured, ingestion records changed raw
 Markdown bytes as observed versions and records confirmed deletions. History
 capture does not replace the ingest report or parsing/indexing outcome.
+
+Optional `SubDocumentExtractor` instances pair a typed dataclass with a
+Markdown AST hook and a storage definition. Hooks do not receive a database
+connection or table. Ingestion executes them before repository replacement;
+hook failures leave the previous indexed version intact. Extraction is skipped
+when the exact document and parser version are already cached.

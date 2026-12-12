@@ -15,6 +15,7 @@ from .repository import (
     open_repository,
     open_repository_for_binding,
 )
+from .sub_documents import SubDocumentCacheMiss
 
 __all__ = [
     "BusyError",
@@ -23,6 +24,7 @@ __all__ = [
     "IndexRepository",
     "RepositoryError",
     "SQLiteIndexRepository",
+    "SubDocumentCacheMiss",
     "SchemaError",
     "SchemaMigrationRequired",
     "VaultBindingError",
