@@ -32,6 +32,13 @@ from .models import (
     SearchRequest,
     SearchResult,
 )
+from .sub_documents import (
+    SubDocumentBatch,
+    SubDocumentDefinition,
+    SubDocumentField,
+    SubDocumentScalar,
+    SubDocumentType,
+)
 from .validation import canonical_relative_path, canonical_sha256
 
 __all__ = [
@@ -63,6 +70,11 @@ __all__ = [
     "SearchMeta",
     "SearchRequest",
     "SearchResult",
+    "SubDocumentBatch",
+    "SubDocumentDefinition",
+    "SubDocumentField",
+    "SubDocumentScalar",
+    "SubDocumentType",
     "canonical_relative_path",
     "canonical_sha256",
     "json_compatible_copy",

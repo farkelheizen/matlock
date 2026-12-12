@@ -18,6 +18,7 @@ overrides. Values use TOML syntax, including quotes for strings. See
 | --- | --- |
 | `init [--vault-id ID] [--confirm-legacy-index \| --reassign-clone]` | Initialize or validate index binding. Explicit confirmations are only for a verified legacy index or clone. Record the resulting ID in config. |
 | `check-config` | Validate settings and configured hook references; emits JSON without opening the index. |
+| `migrate-index --confirm` | Migrate a supported legacy index after verifying its vault binding. |
 | `ingest --once` | Inventory, reconcile, and index the vault; emits a report. |
 | `ingest --watch` | Watch and reconcile continuously; Ctrl-C stops the watcher. |
 | `search [QUERY]` | Search locally; defaults to `--mode fts`. |
@@ -28,13 +29,21 @@ overrides. Values use TOML syntax, including quotes for strings. See
 | `diff BEFORE_SHA256 AFTER_SHA256` | Show a text diff between two stored snapshots. |
 | `restore PATH SNAPSHOT_SHA256 --confirm` | Restore exact snapshot bytes and re-index the file. Confirmation is required. |
 | `compact-prune [--dry-run]` | Compact closed daily logs and prune snapshots outside configured retention floors; dry-run reports without changing history. |
+| `prune-sub-documents --min-age-days N [--limit N] (--dry-run \| --confirm)` | Preview or delete a bounded batch of old extraction versions with no current references. |
 | `mcp` | Start the configured authenticated MCP server on its loopback origin. |
 
 `search`, `ingest`, `scan`, both document-write commands, `history`, `diff`,
-`restore`, and `compact-prune`
+`restore`, `compact-prune`, `migrate-index`, and `prune-sub-documents`
 require explicit `auth.trusted_local = true`; `mcp` instead requires remote
 auth configuration and rejects trusted-local mode. Initialization is special:
 it can run before normal authentication configuration.
+
+Existing schema-3 indexes require `migrate-index --confirm` before normal use.
+Back up the index first and stop other writers during the upgrade. Cleanup
+requires an age of at least one day and selects by extraction-version creation
+time, not by the time it became unreferenced. `--limit` defaults to 100 and
+cannot exceed 10,000. Pruning removes cached derived rows, not source files,
+history snapshots, or backups; a later revert will extract the data again.
 
 For both writes, `--file -` reads UTF-8 from stdin. Metadata input must be an
 explicit YAML or JSON mapping; duplicate keys, aliases, non-string keys,

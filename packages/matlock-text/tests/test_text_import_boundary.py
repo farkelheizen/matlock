@@ -6,11 +6,11 @@ import unittest
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).parents[1] / "src" / "matlock_text"
-ALLOWED_EXTERNAL = {"matlock_models", "yaml"}
+ALLOWED_EXTERNAL = {"markdown_it", "matlock_models", "yaml"}
 
 
 class TextImportBoundaryTests(unittest.TestCase):
-    def test_text_imports_only_shared_models_and_yaml(self) -> None:
+    def test_text_imports_only_shared_models_and_declared_dependencies(self) -> None:
         imported: set[str] = set()
         for source in PACKAGE_ROOT.glob("*.py"):
             tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))

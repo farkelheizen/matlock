@@ -48,6 +48,25 @@ def test_documented_offline_commands(tmp_path: Path) -> None:
     assert lines[9] == "1"
 
 
+def test_documented_sub_document_header_demo(tmp_path: Path) -> None:
+    document = (ROOT / "docs" / "demos" / "sub-document-headers.md").read_text()
+    commands = document.split("```sh\n", 1)[1].split("\n```", 1)[0]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("MATLOCK_")}
+    env["TMPDIR"] = str(tmp_path)
+    result = subprocess.run(
+        ["sh", "-eu", "-c", commands],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout.splitlines()[-1]) == {
+        "headings": ["Journey", "Packing", "Route"],
+        "versions": 2,
+    }
+
+
 def test_offline_observatory_demo(tmp_path: Path) -> None:
     shutil.copytree(FIXTURE, tmp_path / "demo")
     demo = tmp_path / "demo"

@@ -43,6 +43,80 @@ class CommandLineTests(unittest.TestCase):
             result = main(["--config", str(self.config), *arguments])
         return result, stdout.getvalue(), stderr.getvalue()
 
+    def test_explicit_migration_upgrades_schema_three(self) -> None:
+        database = self.base / "index.sqlite3"
+        repository = initialize_repository(DatabaseConfig(database, "migration-vault"))
+        repository.close()
+        with sqlite3.connect(database) as connection:
+            for name in (
+                "sub_document_references",
+                "sub_document_versions",
+                "sub_document_contracts",
+                "sub_document_parsers",
+            ):
+                connection.execute(f"DROP TABLE {name}")
+            connection.execute(
+                "UPDATE database_metadata SET value='3' WHERE key='schema_version'"
+            )
+            connection.execute("PRAGMA user_version=3")
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "migration-vault"\n'
+            '[database]\npath = "index.sqlite3"\n'
+            "[auth]\ntrusted_local = true\n"
+        )
+        self.assertNotEqual(self.invoke("migrate-index")[0], 0)
+        result, output, error = self.invoke("migrate-index", "--confirm")
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output)["status"], "migrated")
+        repository = open_repository(DatabaseConfig(database, "migration-vault"))
+        try:
+            repository.validate()
+        finally:
+            repository.close()
+
+    def test_configured_header_extractor_indexes_and_reuses_versions(self) -> None:
+        self.write_config(
+            '[vault]\nroot = "vault"\nvault_id = "header-vault"\n'
+            '[database]\npath = "index.sqlite3"\n'
+            "[auth]\ntrusted_local = true\n"
+            "[[ingest.extractors]]\n"
+            'hook = "matlock_ingest.header_parser_example:extract"\n'
+            'record_type = "matlock_ingest.header_parser_example:Header"\n'
+            'parser_id = "header-parser-example"\n'
+            'parser_version = "0.1.2"\n'
+            'table = "headers"\n'
+            "auto_create = true\n"
+        )
+        self.assertEqual(self.invoke("check-config")[0], 0)
+        self.assertEqual(self.invoke("init")[0], 0)
+        note = self.vault / "note.md"
+        for body in ("# First\n\n## Child\n", "# Second\n", "# First\n\n## Child\n"):
+            note.write_text(body, encoding="utf-8")
+            result, _, error = self.invoke("ingest", "--once")
+            self.assertEqual(result, 0, error)
+        with sqlite3.connect(self.base / "index.sqlite3") as connection:
+            versions = connection.execute("SELECT COUNT(*) FROM sub_document_versions").fetchone()
+            self.assertEqual(versions, (2,))
+            current = connection.execute(
+                "SELECT h.header_text FROM headers h JOIN sub_document_references r "
+                "ON h.doc_sha256=r.doc_sha256 AND h.parser_name=r.parser_name "
+                "AND h.parser_version=r.parser_version ORDER BY h.ord_pos"
+            ).fetchall()
+            self.assertEqual(current, [("First",), ("Child",)])
+            connection.execute(
+                "UPDATE sub_document_versions SET created_at='2000-01-01T00:00:00+00:00'"
+            )
+        result, output, error = self.invoke(
+            "prune-sub-documents", "--min-age-days", "1", "--dry-run"
+        )
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output), {"versions": 1, "dry_run": True})
+        result, output, error = self.invoke(
+            "prune-sub-documents", "--min-age-days", "1", "--confirm"
+        )
+        self.assertEqual(result, 0, error)
+        self.assertEqual(json.loads(output), {"versions": 1, "dry_run": False})
+
     def test_version_exits_without_loading_configuration(self) -> None:
         stdout = io.StringIO()
         stderr = io.StringIO()

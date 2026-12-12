@@ -28,9 +28,12 @@ from matlock_models import (
     SearchCandidate,
     SearchChannel,
     SearchRequest,
+    SubDocumentBatch,
+    SubDocumentDefinition,
     json_object_copy,
 )
 
+from . import sub_documents as sub_documents_module
 from .config import DatabaseConfig
 from .errors import (
     BusyError,
@@ -44,6 +47,7 @@ from .path_pattern import PathPattern, prefix_upper_bound
 from .schema import (
     LEGACY_SCHEMA_VERSIONS,
     SCHEMA_VERSION,
+    SUB_DOCUMENT_SCHEMA,
     create_schema,
     schema_version,
     validate_legacy_shape,
@@ -103,7 +107,17 @@ class IndexRepository(Protocol):
         document: IndexedDocument,
         chunks: Sequence[Chunk],
         vectors: Sequence[Sequence[float]] | None = None,
+        *,
+        sub_documents: Sequence[SubDocumentBatch] = (),
     ) -> None: ...
+
+    def configure_sub_documents(self, definitions: Sequence[SubDocumentDefinition]) -> None: ...
+
+    def has_sub_document_version(
+        self, doc_sha256: str, definition: SubDocumentDefinition
+    ) -> bool: ...
+
+    def cleanup_sub_documents(self, *, min_age_days: int, limit: int, dry_run: bool) -> int: ...
 
     def remove_document(self, path: str) -> bool: ...
 
@@ -312,12 +326,17 @@ class SQLiteIndexRepository:
         document: IndexedDocument,
         chunks: Sequence[Chunk],
         vectors: Sequence[Sequence[float]] | None = None,
+        *,
+        sub_documents: Sequence[SubDocumentBatch] = (),
     ) -> None:
         self._ensure_operational()
         if not isinstance(document, IndexedDocument):
             raise TypeError("document must be an IndexedDocument")
         chunks = tuple(chunks)
         vectors = tuple(vectors or ())
+        batches = tuple(sub_documents)
+        if any(not isinstance(batch, SubDocumentBatch) for batch in batches):
+            raise TypeError("sub_documents must contain SubDocumentBatch values")
         if any(not isinstance(chunk, Chunk) for chunk in chunks):
             raise TypeError("chunks must contain Chunk records")
         if any(chunk.source_path != document.path for chunk in chunks):
@@ -413,8 +432,51 @@ class SQLiteIndexRepository:
                         (rowid, sqlite_vec.serialize_float32(vectors[position])),
                     )
             self._resolve_ingest_errors(connection, document.path, document.raw_sha256, timestamp)
+            sub_documents_module.merge(
+                connection, document.path, document.raw_sha256, batches, timestamp
+            )
 
         self._write(replace)
+
+    def configure_sub_documents(self, definitions: Sequence[SubDocumentDefinition]) -> None:
+        definitions = tuple(definitions)
+        if any(not isinstance(item, SubDocumentDefinition) for item in definitions):
+            raise TypeError("definitions must contain SubDocumentDefinition values")
+        self._write(lambda connection: sub_documents_module.configure(connection, definitions))
+
+    def has_sub_document_version(
+        self, doc_sha256: str, definition: SubDocumentDefinition
+    ) -> bool:
+        self._ensure_operational()
+        connection = self._connect(readonly=True)
+        try:
+            return sub_documents_module.version_exists(connection, doc_sha256, definition)
+        finally:
+            connection.close()
+
+    def cleanup_sub_documents(self, *, min_age_days: int, limit: int, dry_run: bool) -> int:
+        self._ensure_operational()
+        if not isinstance(dry_run, bool):
+            raise TypeError("dry_run must be a bool")
+        if not dry_run:
+            return self._write(
+                lambda connection: sub_documents_module.cleanup(
+                    connection, min_age_days=min_age_days, limit=limit, dry_run=False
+                )
+            )
+        connection = self._connect(readonly=True)
+        try:
+            connection.execute("BEGIN")
+            metadata = validate_schema(connection)
+            self._check_binding(metadata)
+            self._check_embedding_compatibility(connection, metadata)
+            return sub_documents_module.cleanup(
+                connection, min_age_days=min_age_days, limit=limit, dry_run=True
+            )
+        finally:
+            if connection.in_transaction:
+                connection.rollback()
+            connection.close()
 
     def remove_document(self, path: str) -> bool:
         return self.remove_document_with_hash(path) is not None
@@ -764,16 +826,33 @@ class SQLiteIndexRepository:
                 str(row["key"]): str(row["value"])
                 for row in connection.execute("SELECT key,value FROM database_metadata")
             }
+            if version == "3" and not self._binding_only:
+                self._check_binding(metadata)
             self._check_embedding_compatibility(connection, metadata)
             if version == "1":
                 self._migrate_schema_one(connection, backfills)
             elif backfills:
-                raise ValueError("schema 2 migration does not accept backfill records")
+                raise ValueError("schema 2 and 3 migrations do not accept backfill records")
+            reserved = (
+                "sub_document_parsers",
+                "sub_document_contracts",
+                "sub_document_versions",
+                "sub_document_references",
+            )
+            placeholders = ",".join("?" for _ in reserved)
+            if connection.execute(
+                f"SELECT 1 FROM sqlite_master WHERE name IN ({placeholders}) LIMIT 1",
+                reserved,
+            ).fetchone():
+                raise SchemaError("legacy index contains conflicting sub-document objects")
+            for statement in SUB_DOCUMENT_SCHEMA:
+                connection.execute(statement)
             connection.execute(
                 "UPDATE database_metadata SET value=? WHERE key='schema_version'",
                 (SCHEMA_VERSION,),
             )
-            connection.execute("PRAGMA user_version=3")
+            connection.execute("PRAGMA user_version=4")
+            validate_schema(connection)
 
         self._write(migrate, allow_legacy=True)
         self._migration_required = False

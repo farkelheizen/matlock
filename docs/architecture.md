@@ -76,5 +76,11 @@ indexing uses the lightweight tokenizer and does not require embedding or a
 local LLM. Embedding support is an optional extra. Hooks are loaded by the CLI
 and injected into services, not discovered implicitly by core packages.
 
+Optional extraction hooks receive the shared Markdown AST and return typed
+records. The ingestion worker hands those records to the database repository,
+which atomically publishes current references with the indexed document and
+retains old extraction versions for reuse. Hooks do not receive SQL access from
+Matlock. Cached data remains sensitive and requires explicit retention care.
+
 See [security and privacy](security-and-privacy.md) for the limits of
 freshness, authorization, and scanning.

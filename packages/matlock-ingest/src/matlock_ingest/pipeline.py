@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Literal
@@ -12,6 +13,7 @@ from matlock_db import (
     BusyError,
     IndexRepository,
     RepositoryError,
+    SubDocumentCacheMiss,
 )
 from matlock_fs import ConcurrentModification, FileUnavailable, UnsafePath, VaultFS
 from matlock_history import HistoryError, HistoryEvent, HistoryStore
@@ -22,6 +24,7 @@ from matlock_models import (
     JSONValue,
     LegacyBackfillTarget,
     LegacyDocumentBackfill,
+    SubDocumentBatch,
     canonical_relative_path,
     json_object_copy,
 )
@@ -35,6 +38,7 @@ from matlock_text import (
     Tokenizer,
     chunk_markdown,
     parse_markdown,
+    parse_markdown_ast,
 )
 from matlock_text import (
     processing_fingerprint as make_processing_fingerprint,
@@ -42,6 +46,7 @@ from matlock_text import (
 
 from .config import IngestConfig
 from .errors import IngestError
+from .extractors import SubDocumentExtractor
 from .models import DocumentContext, MetadataHook, PathOutcome, ProgressCallback
 
 _LOG = logging.getLogger("matlock_ingest")
@@ -62,6 +67,7 @@ class IngestPipeline:
         metadata_hook: MetadataHook | None = None,
         metadata_hook_fingerprint: str | None = None,
         history_store: HistoryStore | None = None,
+        extractors: Sequence[SubDocumentExtractor] = (),
     ) -> None:
         self.repository = repository
         self.filesystem = filesystem
@@ -78,6 +84,13 @@ class IngestPipeline:
         )
         self.metadata_hook = metadata_hook
         self.history_store = history_store
+        self.extractors = tuple(extractors)
+        if any(not isinstance(item, SubDocumentExtractor) for item in self.extractors):
+            raise TypeError("extractors must contain SubDocumentExtractor values")
+        if self.extractors:
+            self.repository.configure_sub_documents(
+                tuple(item.definition for item in self.extractors)
+            )
         if (metadata_hook is None) != (metadata_hook_fingerprint is None):
             raise ValueError("metadata hooks require a stable fingerprint")
         if metadata_hook_fingerprint is not None and not metadata_hook_fingerprint.strip():
@@ -106,12 +119,22 @@ class IngestPipeline:
             allow_nan=False,
         )
         parser_version = hashlib.sha256(f"{_PARSER_VERSION}:{text_config}".encode()).hexdigest()
+        hook_fingerprints: tuple[str, ...] = (
+            () if self.metadata_hook_fingerprint is None else (self.metadata_hook_fingerprint,)
+        )
+        for extractor in self.extractors:
+            payload = json.dumps(
+                asdict(extractor.definition),
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            hook_fingerprints += (hashlib.sha256(payload).hexdigest(),)
         return make_processing_fingerprint(
             parser_version,
             self.chunk_options,
             f"{self.tokenizer.identity}@{self.tokenizer.version}",
             self._embedding_space(),
-            () if self.metadata_hook_fingerprint is None else (self.metadata_hook_fingerprint,),
+            hook_fingerprints,
         )
 
     def processing_fingerprint(self) -> str:
@@ -133,7 +156,9 @@ class IngestPipeline:
 
     @classmethod
     def _raise_stage(cls, path: str | None, stage: str, error: Exception) -> None:
-        retryable = isinstance(error, (BusyError, ConcurrentModification, FileUnavailable))
+        retryable = isinstance(
+            error, (BusyError, ConcurrentModification, FileUnavailable, SubDocumentCacheMiss)
+        )
         raise IngestError(
             IngestFailure(path, stage, cls._error_code(error)),
             retryable=retryable,
@@ -173,6 +198,29 @@ class IngestPipeline:
             except Exception as exc:
                 self._raise_stage(path, "metadata_hook", exc)
 
+        batches: list[SubDocumentBatch] = []
+        if self.extractors:
+            try:
+                cached = [
+                    self.repository.has_sub_document_version(
+                        snapshot.raw_sha256, extractor.definition
+                    )
+                    for extractor in self.extractors
+                ]
+                ast = (
+                    parse_markdown_ast(parsed.body, self.text_config)
+                    if not all(cached)
+                    else None
+                )
+                for extractor, hit in zip(self.extractors, cached, strict=True):
+                    if hit:
+                        batches.append(SubDocumentBatch(extractor.definition, None))
+                    else:
+                        assert ast is not None
+                        batches.append(extractor.extract(ast))
+            except Exception as exc:
+                self._raise_stage(path, "sub_document", exc)
+
         try:
             chunks = chunk_markdown(
                 path,
@@ -209,7 +257,9 @@ class IngestPipeline:
             embedding_version=None if self.embedder is None else self.embedder.version,
         )
         try:
-            self.repository.replace_document(document, chunks, vectors)
+            self.repository.replace_document(
+                document, chunks, vectors, sub_documents=batches
+            )
         except (RepositoryError, ValueError) as exc:
             self._raise_stage(path, "index_write", exc)
         return PathOutcome.PROCESSED

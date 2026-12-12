@@ -8,3 +8,7 @@ boundary values. No Matlock dependencies.
 
 See [architecture](../architecture.md) and the model package tests for
 constructor contracts and validation failures.
+
+`SubDocumentField`, `SubDocumentDefinition`, and `SubDocumentBatch` describe
+typed extraction columns and validated record batches without depending on a
+database backend.

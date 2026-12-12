@@ -124,6 +124,7 @@ def build_services(
             metadata_hook=hooks.metadata,
             metadata_hook_fingerprint=hooks.metadata_fingerprint,
             history_store=history_store,
+            extractors=hooks.extractors,
         )
         if initialize_scan:
             scanner = ScanEngine(

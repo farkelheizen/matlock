@@ -11,8 +11,14 @@ from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import Any, cast
 
-from matlock_ingest import MetadataHook
+from matlock_ingest import (
+    MetadataHook,
+    SubDocumentExtractor,
+    SubDocumentHook,
+    record_fields,
+)
 from matlock_mcp import PreCallHook
+from matlock_models import SubDocumentDefinition
 from matlock_scan import (
     AttributeHook,
     Auditor,
@@ -48,6 +54,7 @@ class HookBundle:
     attribute_hooks: tuple[AttributeHook, ...]
     heuristic_rules: tuple[HeuristicRule, ...]
     mcp_pre_call: tuple[PreCallHook, ...]
+    extractors: tuple[SubDocumentExtractor, ...]
     fingerprints: Mapping[str, str]
 
     @property
@@ -69,23 +76,7 @@ class _HookLoader:
     def resolve(
         self, reference: str, *, argument_count: int, asynchronous: bool
     ) -> tuple[Any, str]:
-        module_name, separator, attribute_path = reference.partition(":")
-        if (
-            not separator
-            or not _valid_dotted_name(module_name)
-            or not _valid_dotted_name(attribute_path)
-        ):
-            raise HookLoadError("configured hooks must use module:function syntax")
-        try:
-            module = self._modules.get(module_name)
-            if module is None:
-                module = importlib.import_module(module_name)
-                self._modules[module_name] = module
-            target: object = module
-            for component in attribute_path.split("."):
-                target = getattr(target, component)
-        except (ImportError, AttributeError) as exc:
-            raise HookLoadError(f"cannot resolve configured hook {reference}") from exc
+        module, target, attribute_path = self._target(reference)
         if not callable(target):
             raise HookLoadError(f"configured hook is not callable: {reference}")
         is_async_callable = inspect.iscoroutinefunction(target) or inspect.iscoroutinefunction(
@@ -104,6 +95,34 @@ class _HookLoader:
         callable_name = getattr(target, "__qualname__", attribute_path)
         fingerprint = self._fingerprint(implementation_module, str(callable_name))
         return target, fingerprint
+
+    def resolve_record_type(self, reference: str) -> tuple[type[object], str]:
+        module, target, attribute_path = self._target(reference)
+        if not isinstance(target, type):
+            raise HookLoadError(f"extractor record type must be a class: {reference}")
+        implementation_module = inspect.getmodule(target) or module
+        name = getattr(target, "__qualname__", attribute_path)
+        return target, self._fingerprint(implementation_module, str(name))
+
+    def _target(self, reference: str) -> tuple[ModuleType, object, str]:
+        module_name, separator, attribute_path = reference.partition(":")
+        if (
+            not separator
+            or not _valid_dotted_name(module_name)
+            or not _valid_dotted_name(attribute_path)
+        ):
+            raise HookLoadError("configured hooks must use module:function syntax")
+        try:
+            module = self._modules.get(module_name)
+            if module is None:
+                module = importlib.import_module(module_name)
+                self._modules[module_name] = module
+            target: object = module
+            for component in attribute_path.split("."):
+                target = getattr(target, component)
+        except (ImportError, AttributeError) as exc:
+            raise HookLoadError(f"cannot resolve configured hook {reference}") from exc
+        return module, target, attribute_path
 
     def _fingerprint(self, module: ModuleType, attribute_path: str) -> str:
         module_name = module.__name__
@@ -229,6 +248,42 @@ def load_user_hooks(config: AppConfig, *, initialize_auditor: bool = True) -> Ho
         mcp_pre_call.append(cast(PreCallHook, target))
         fingerprints[f"mcp_pre_call:{index}"] = fingerprint
 
+    extractors: list[SubDocumentExtractor] = []
+    for extractor_options in config.extractors:
+        target, hook_fingerprint = loader.resolve(
+            extractor_options.hook, argument_count=1, asynchronous=False
+        )
+        record_type, record_fingerprint = loader.resolve_record_type(extractor_options.record_type)
+        try:
+            record_schema = record_fields(record_type)
+            payload = json.dumps(
+                {
+                    "hook": hook_fingerprint,
+                    "record_type": record_fingerprint,
+                    "ast": "markdown-it-commonmark/v1",
+                    "markdown_it_version": version("markdown-it-py"),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            fingerprint = hashlib.sha256(payload).hexdigest()
+            definition = SubDocumentDefinition(
+                extractor_options.parser_id,
+                extractor_options.parser_version,
+                extractor_options.table,
+                record_schema,
+                fingerprint,
+                extractor_options.auto_create,
+            )
+            extractors.append(
+                SubDocumentExtractor(definition, record_type, cast(SubDocumentHook, target))
+            )
+        except (TypeError, ValueError, NameError) as exc:
+            raise HookLoadError(
+                f"invalid extractor definition: {extractor_options.parser_id}"
+            ) from exc
+        fingerprints[f"extractor:{extractor_options.parser_id}"] = fingerprint
+
     return HookBundle(
         metadata=metadata,
         metadata_fingerprint=metadata_fingerprint,
@@ -242,6 +297,7 @@ def load_user_hooks(config: AppConfig, *, initialize_auditor: bool = True) -> Ho
         attribute_hooks=tuple(attribute_hooks),
         heuristic_rules=tuple(heuristic_rules),
         mcp_pre_call=tuple(mcp_pre_call),
+        extractors=tuple(extractors),
         fingerprints=MappingProxyType(fingerprints),
     )
 

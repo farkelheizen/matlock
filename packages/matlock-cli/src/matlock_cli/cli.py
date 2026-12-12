@@ -24,9 +24,9 @@ from matlock_db import (
     open_repository,
     open_repository_for_binding,
 )
-from matlock_fs import FileSystemError
+from matlock_fs import FileSystemError, VaultFS
 from matlock_history import HistoryQuery, HistoryStore
-from matlock_ingest import IngestError
+from matlock_ingest import IngestError, IngestPipeline
 from matlock_mcp import run_server
 from matlock_models import JSONValue, SearchRequest
 from matlock_text import parse_metadata_text
@@ -65,6 +65,9 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     commands.add_parser("check-config", help="validate configuration and configured hooks")
+
+    migrate = commands.add_parser("migrate-index", help="migrate a supported legacy index")
+    migrate.add_argument("--confirm", action="store_true")
 
     search = commands.add_parser("search", help="search the local vault")
     search.add_argument("query", nargs="?", default="")
@@ -132,6 +135,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     compact_prune.add_argument("--dry-run", action="store_true")
 
+    sub_document_prune = commands.add_parser(
+        "prune-sub-documents", help="prune unreferenced extraction versions"
+    )
+    sub_document_prune.add_argument("--min-age-days", type=int, required=True)
+    sub_document_prune.add_argument("--limit", type=int, default=100)
+    prune_action = sub_document_prune.add_mutually_exclusive_group(required=True)
+    prune_action.add_argument("--dry-run", action="store_true")
+    prune_action.add_argument("--confirm", action="store_true")
+
     commands.add_parser("mcp", help="start the authenticated MCP server")
     return parser
 
@@ -188,6 +200,24 @@ def _dispatch(args: argparse.Namespace, config: AppConfig) -> int:
                 "status": "valid",
             }
         )
+        return 0
+    if args.command == "migrate-index":
+        _require_trusted_local(config)
+        if not args.confirm:
+            raise ConfigurationError("migrate-index requires --confirm")
+        if config.vault.vault_id is None:
+            raise ConfigurationError("migrate-index requires vault.vault_id")
+        repository = open_repository(config.database_config(config.vault.vault_id))
+        try:
+            if repository.get_vault_id() != config.vault.vault_id:
+                raise ConfigurationError("index vault_id does not match the configured vault")
+            with VaultFS(config.vault.root) as filesystem:
+                pipeline = IngestPipeline(repository, filesystem, text_config=config.text)
+                pipeline.upgrade_legacy_index()
+            repository.validate()
+        finally:
+            repository.close()
+        _write_json({"status": "migrated"})
         return 0
     if args.command == "search":
         _require_trusted_local(config)
@@ -285,6 +315,19 @@ def _dispatch(args: argparse.Namespace, config: AppConfig) -> int:
                 dry_run=args.dry_run,
             )
         _write_json(compaction_report)
+        return 0
+    if args.command == "prune-sub-documents":
+        _require_trusted_local(config)
+        if config.vault.vault_id is None:
+            raise ConfigurationError("prune-sub-documents requires vault.vault_id")
+        repository = open_repository(config.database_config(config.vault.vault_id))
+        try:
+            count = repository.cleanup_sub_documents(
+                min_age_days=args.min_age_days, limit=args.limit, dry_run=args.dry_run
+            )
+        finally:
+            repository.close()
+        _write_json({"versions": count, "dry_run": args.dry_run})
         return 0
     if args.command == "mcp":
         with build_services(

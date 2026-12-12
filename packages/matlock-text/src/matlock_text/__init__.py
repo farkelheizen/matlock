@@ -1,3 +1,4 @@
+from .ast import MarkdownNode, parse_markdown_ast
 from .chunking import chunk_markdown
 from .config import ChunkOptions, TextConfig
 from .embedding import (
@@ -30,6 +31,7 @@ __all__ = [
     "FastEmbedder",
     "InvalidMarkdown",
     "KeywordTokenizer",
+    "MarkdownNode",
     "TextConfig",
     "TextError",
     "TextTooLarge",
@@ -41,6 +43,7 @@ __all__ = [
     "embed_query",
     "parse_body",
     "parse_markdown",
+    "parse_markdown_ast",
     "parse_metadata_text",
     "processing_fingerprint",
     "serialize_markdown",

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add a bounded immutable CommonMark AST API for structured Markdown processing.
+- Add typed sub-document extraction hooks, transactional SQLite version caching,
+  explicit cleanup, and a header hierarchy example. Existing schema-3 indexes
+  require the new explicit `migrate-index` command.
+
 ## 3.5.0 (pending release)
 
 - Add explicit FTS-only search mode, preserve legacy implicit embedding enablement, report per-request search metadata, and expose authenticated search capabilities.

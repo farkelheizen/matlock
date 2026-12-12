@@ -5,8 +5,8 @@ import sqlite3
 from .config import DatabaseConfig
 from .errors import SchemaError
 
-SCHEMA_VERSION = "3"
-LEGACY_SCHEMA_VERSIONS = {"1", "2"}
+SCHEMA_VERSION = "4"
+LEGACY_SCHEMA_VERSIONS = {"1", "2", "3"}
 
 REQUIRED_COLUMNS: dict[str, set[str]] = {
     "database_metadata": {"key", "value"},
@@ -36,7 +36,51 @@ REQUIRED_COLUMNS: dict[str, set[str]] = {
         "attributes_json",
         "updated_at",
     },
+    "sub_document_parsers": {"parser_name", "table_name"},
+    "sub_document_contracts": {"parser_name", "parser_version", "fingerprint", "fields_json"},
+    "sub_document_versions": {"doc_sha256", "parser_name", "parser_version", "created_at"},
+    "sub_document_references": {"source_path", "doc_sha256", "parser_name", "parser_version"},
 }
+
+SUB_DOCUMENT_SCHEMA: tuple[str, ...] = (
+    """
+    CREATE TABLE sub_document_parsers (
+        parser_name TEXT PRIMARY KEY,
+        table_name TEXT NOT NULL UNIQUE
+    )
+    """,
+    """
+    CREATE TABLE sub_document_contracts (
+        parser_name TEXT NOT NULL REFERENCES sub_document_parsers(parser_name),
+        parser_version TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        fields_json TEXT NOT NULL,
+        PRIMARY KEY(parser_name, parser_version)
+    )
+    """,
+    """
+    CREATE TABLE sub_document_versions (
+        doc_sha256 TEXT NOT NULL,
+        parser_name TEXT NOT NULL,
+        parser_version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(doc_sha256, parser_name, parser_version),
+        FOREIGN KEY(parser_name, parser_version)
+            REFERENCES sub_document_contracts(parser_name, parser_version)
+    )
+    """,
+    """
+    CREATE TABLE sub_document_references (
+        source_path TEXT NOT NULL REFERENCES source_documents(path) ON DELETE CASCADE,
+        doc_sha256 TEXT NOT NULL,
+        parser_name TEXT NOT NULL,
+        parser_version TEXT NOT NULL,
+        PRIMARY KEY(source_path, parser_name),
+        FOREIGN KEY(doc_sha256, parser_name, parser_version)
+            REFERENCES sub_document_versions(doc_sha256, parser_name, parser_version)
+    )
+    """,
+)
 
 BASE_SCHEMA: tuple[str, ...] = (
     """
@@ -110,7 +154,7 @@ BASE_SCHEMA: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX ingestion_errors_status_idx ON ingestion_errors(status)",
-)
+) + SUB_DOCUMENT_SCHEMA
 
 
 def create_schema(connection: sqlite3.Connection, config: DatabaseConfig) -> None:
@@ -163,7 +207,7 @@ def create_schema(connection: sqlite3.Connection, config: DatabaseConfig) -> Non
                 "INSERT INTO database_metadata(key,value) VALUES('vector_dimensions',?)",
                 (str(config.vector_dimensions),),
             )
-        connection.execute("PRAGMA user_version=3")
+        connection.execute("PRAGMA user_version=4")
         connection.commit()
     except Exception:
         if connection.in_transaction:
@@ -241,7 +285,7 @@ def validate_legacy_shape(connection: sqlite3.Connection, version: str) -> None:
         "chunks": {"id", "chunk_id", "source_path", "ordinal", "content"},
         "chunks_fts": {"chunk_id", "content"},
     }
-    if version == "2":
+    if version in {"2", "3"}:
         minimum_columns["source_documents"] |= {"body", "body_sha256"}
         minimum_columns["chunks"].add("content_sha256")
         minimum_columns["content_attributes"] = {
