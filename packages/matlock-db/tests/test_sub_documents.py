@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from matlock_db import (
@@ -152,5 +154,33 @@ def test_failure_after_first_batch_rolls_back_all_changes(tmp_path: Path) -> Non
         assert not repository.has_sub_document_version(changed.raw_sha256, first)
         with sqlite3.connect(path) as connection:
             assert connection.execute("SELECT title FROM headings").fetchall() == [("First",)]
+    finally:
+        repository.close()
+
+
+def test_concurrent_writers_share_identical_version(tmp_path: Path) -> None:
+    path = tmp_path / "index.sqlite"
+    repository = initialize_repository(DatabaseConfig(path, "vault"))
+    definition = _definition()
+    document = _document("# First")
+    barrier = Barrier(2)
+    try:
+        repository.configure_sub_documents((definition,))
+
+        def write() -> None:
+            barrier.wait(timeout=5)
+            repository.replace_document(
+                document, (), sub_documents=(SubDocumentBatch(definition, (("one", "First"),)),)
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(write) for _ in range(2)]
+            for future in futures:
+                future.result()
+        with sqlite3.connect(path) as connection:
+            assert connection.execute("SELECT COUNT(*) FROM headings").fetchone() == (1,)
+            assert connection.execute("SELECT COUNT(*) FROM sub_document_versions").fetchone() == (
+                1,
+            )
     finally:
         repository.close()
