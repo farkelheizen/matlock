@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add private rotating MCP HTTP and tool access logs, request correlation, sanitized
+  diagnostics, optional path logging, and actionable invalid-path guidance.
+- Bump all workspace packages and internal dependencies to 3.7.0.
 - Add a bounded immutable CommonMark AST API for structured Markdown processing.
 - Add typed sub-document extraction hooks, transactional SQLite version caching,
   explicit cleanup, and a header hierarchy example. Existing schema-3 indexes

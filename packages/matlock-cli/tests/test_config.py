@@ -40,6 +40,18 @@ class ConfigurationTests(unittest.TestCase):
             f'base_url = "{base_url}"\n{extra_mcp}'
         )
 
+    def test_mcp_path_logging_requires_explicit_boolean_opt_in(self) -> None:
+        token = "test_token-0.123456789012345678901234567890"
+        for setting, expected in (("", False), ("log_paths = true\n", True)):
+            with self.subTest(setting=setting):
+                self.write_config(self.bearer_config(extra_mcp=setting))
+                config = load_config(self.config_path, env={"MATLOCK_MCP_BEARER_TOKEN": token})
+                assert config.mcp is not None
+                self.assertEqual(config.mcp.log_paths, expected)
+        self.write_config(self.bearer_config(extra_mcp='log_paths = "yes"\n'))
+        with self.assertRaises(ConfigurationError):
+            load_config(self.config_path, env={"MATLOCK_MCP_BEARER_TOKEN": token})
+
     def test_config_path_precedence_and_relative_resolution(self) -> None:
         cwd = self.base / "working"
         cwd.mkdir()

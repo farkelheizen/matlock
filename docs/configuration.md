@@ -151,6 +151,31 @@ The default MCP tool set includes `put_document_metadata` and
 tools automatically; include either name deliberately and configure suitable
 ACLs before exposing writes. See the [MCP tool reference](packages/matlock-mcp.md#document-writes).
 
+## MCP access logs
+
+The CLI writes MCP access events to `[state].dir/logs/mcp-access.jsonl` and
+continues to write tool-call events to stderr. The state and log directories
+must be private and owned by the process user; newly created directories use
+`0700` and log files use `0600`. Startup fails if the log cannot be opened
+safely. The log rotates when the next event would exceed 10 MB (10,000,000
+bytes), keeping five
+backups (`.1` through `.5`).
+
+Document paths and search path patterns are omitted from access events by
+default. To enable them in these private logs:
+
+```toml
+[mcp]
+log_paths = true
+```
+
+This setting also exposes those values in tool-call events on stderr. Only
+validated, bounded values after any pre-call hook are recorded; authenticated
+calls can still be denied. Other existing diagnostics and history events may
+contain paths regardless of this setting. Protect both outputs and the
+separate mutation history. See [MCP access logging](packages/matlock-mcp.md#mcp-access-logging)
+for event fields and failure behavior.
+
 ## Optional static bearer authentication
 
 Google remains enabled by default, so existing Google-only configurations

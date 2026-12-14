@@ -1,5 +1,6 @@
 """MCP transport and tool adapters for Matlock 3."""
 
+from .access_log import AccessLog
 from .config import MCPServerConfig, MCPTransportConfig, ToolSelection, tool_selection
 from .controls import AccessEvents, PreCallHook
 from .errors import HookDenied, MCPCallRejected
@@ -9,6 +10,7 @@ from .transport import run_server
 
 __all__ = [
     "AccessEvents",
+    "AccessLog",
     "HookDenied",
     "MCPCallRejected",
     "MCPServerConfig",

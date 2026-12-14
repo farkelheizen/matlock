@@ -22,6 +22,16 @@ channel. Explicit `[embedding].enabled = false` takes precedence over selected
 vector tools. If that setting is omitted, selecting a vector tool retains the
 legacy implicit embedding enablement.
 
+## Errors
+
+Invalid input returns the `invalid_argument` category. For an invalid document
+path, the tool error text also includes fixed guidance:
+`invalid_argument: path must be a canonical relative POSIX path`. The input
+path itself is not echoed. Other invalid arguments continue to return
+`invalid_argument`; clients matching the whole error string should account for
+the additional path guidance. Unavailable or unauthorized content is not
+identified to clients.
+
 ## Client-facing descriptions and hints
 
 The **Description** shown for each tool below is the exact MCP tool

@@ -59,9 +59,9 @@ def create_server(
     ordered_hooks = _validated_hooks(hooks)
     configure_safe_logging()
     provider = (
-        MCPGoogleProvider(config)
+        MCPGoogleProvider(config, None if events is None else events.access_log)
         if config.google_enabled
-        else MCPBearerProvider(config)
+        else MCPBearerProvider(config, None if events is None else events.access_log)
     )
     server = FastMCP(
         config.name,

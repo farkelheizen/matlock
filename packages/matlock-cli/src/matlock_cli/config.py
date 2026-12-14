@@ -413,6 +413,7 @@ def load_config(
             "bearer_username",
             "bearer_token_env",
             "allow_bearer_http",
+            "log_paths",
             "base_url",
             "google_client_id",
             "allowed_emails",
@@ -617,6 +618,7 @@ def load_config(
             bearer_token_env=bearer_token_env,
             bearer_token_digest=token_digest,
             allow_bearer_http=allow_bearer_http,
+            log_paths=_boolean(mcp_table, "log_paths", False),
         )
         if trusted_local:
             raise ConfigurationError("MCP cannot run with auth.trusted_local enabled")

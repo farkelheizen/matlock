@@ -16,6 +16,7 @@ logs, response JSON, config files, tokens, private paths, or note content.
 | Semantic search fails or has no result | Install the embedding extra, make the model/tokenizer available, use matching model/space/dimensions, and re-ingest after profile changes. |
 | Remote startup rejects local trust | Use a separate MCP config with `trusted_local = false`, Google credentials, role mappings, ACLs, HTTPS base origin, and client redirect allowlist. |
 | MCP connection/login fails | Check tunnel routing, Google's `/auth/callback`, actual client redirect URI, allowed account, role/ACL, and endpoint path. Do not disable auth or trust forwarded identity to make it work. |
+| MCP request fails | Compare the request and tool events in the private access log using their IDs; inspect the matching operation ID in sanitized stderr diagnostics. HTTP 200 does not guarantee tool success. |
 | Remote result is absent | Check both `search` and `read` ACLs, current index, scan disclosure status, and enabled tool selection. Denial and missing content can be intentionally indistinguishable. |
 
 Review [security and privacy](security-and-privacy.md) before changing

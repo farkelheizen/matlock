@@ -10,6 +10,9 @@ Search tools accept frontmatter values through `metadata_filters`. Attribute
 filters use `document.` or `chunk.` prefixes and only configured allowlisted
 attribute names. Invalid input returns an MCP tool error with the
 `invalid_argument` category; unexpected failures return `internal_error`.
+Invalid document paths include fixed guidance after the category, for example
+`invalid_argument: path must be a canonical relative POSIX path`. Clients
+comparing the entire previous error string must account for the guidance.
 
 The five search tools (`metadata_search`, `full_text_search`, `vector_search`,
 `semantic_search`, and `hybrid_knowledge_search`) also accept an optional
@@ -61,3 +64,36 @@ for real access.
 See the [MCP tool reference](matlock-mcp-tools.md) for all registered tools,
 their generated argument schemas, return shapes, descriptions, and current
 MCP hint metadata.
+
+## MCP access logging
+
+The CLI records newline-delimited JSON in
+`[state].dir/logs/mcp-access.jsonl`, rotating at 10 MB (10,000,000 bytes) with
+five backups.
+Tool-call events also remain on stderr. HTTP request and tool-call events are
+separate: an HTTP 200 can contain a failed MCP tool call. HTTP events include
+a server-generated `request_id`, UTC timestamp, method, normalized route
+category, status when available, outcome and duration. Long-lived HTTP streams
+are recorded when they finish or disconnect.
+
+Tool events include an `operation_id`, timestamp, tool, outcome and duration,
+plus `request_id` when an HTTP request is available. Authenticated events
+include `user_name` and `auth_method`; failures include a stage and may include
+a fixed reason code or exception class. Unexpected-error diagnostics on stderr
+include the operation ID. IDs are server-generated and are not returned to MCP
+clients. Unrecognized tool names are logged as `unknown`.
+
+Request bodies, tokens, headers, URL queries, document bodies, metadata,
+search text, and raw exception messages are not included in access events.
+Document paths and search path patterns require the private
+`[mcp].log_paths = true` opt-in; enabling it also adds those values to
+stderr tool events, even when an authenticated call is later denied. Existing
+history and some other diagnostics may contain paths regardless. Protect all
+logs as sensitive.
+
+If a tool-event write fails, Matlock emits a critical diagnostic and normally
+returns an internal error. A successfully committed mutation is not reported as
+failed solely because its event could not be written. HTTP-event write failures
+also produce a critical diagnostic; they do not change an already processed
+response. A constructed server used outside the CLI has no file log unless an
+`AccessLog` is explicitly supplied through `AccessEvents`.
