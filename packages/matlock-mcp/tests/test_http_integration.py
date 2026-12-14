@@ -28,6 +28,7 @@ from matlock_auth import (
 )
 from matlock_db import DatabaseConfig, initialize_repository
 from matlock_fs import VaultFS
+from matlock_mcp.access_log import AccessLog
 from matlock_mcp.auth import MCPBearerProvider, MCPGoogleProvider
 from matlock_mcp.config import MCPServerConfig, ToolSelection
 from matlock_mcp.controls import AccessEvents, CallControls, RollingLimiter
@@ -172,13 +173,20 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
                         ("get_distinct_metadata_strings", {"field": ".."}),
                         ("get_chunk", {"chunk_id": "bad"}),
                         ("get_document", {"path": "../bad.md"}),
+                        ("put_document", {"path": "../secret.md", "body": "body-canary"}),
                         ("put_document", {"path": "test.md"}),
                         ("delete_document", {"path": "test.md", "expected_version": "bad"}),
                     ):
                         result = await client.call_tool_mcp(name, arguments)
                         self.assertTrue(result.isError)
                         assert isinstance(result.content[0], TextContent)
-                        self.assertEqual(result.content[0].text, "invalid_argument")
+                        expected = (
+                            "invalid_argument: path must be a canonical relative POSIX path"
+                            if name in {"get_document", "put_document"}
+                            and str(arguments.get("path", "")).startswith("../")
+                            else "invalid_argument"
+                        )
+                        self.assertEqual(result.content[0].text, expected)
                         self.assertEqual(
                             json.loads(events.getvalue().splitlines()[-1])["outcome"],
                             "invalid_argument",
@@ -209,6 +217,8 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
                     assert isinstance(result.content[0], TextContent)
                     self.assertNotIn("denied.md", result.content[0].text)
                     self.assertNotIn("private", events.getvalue())
+                    self.assertNotIn("body-canary", events.getvalue())
+                    self.assertNotIn("../secret.md", events.getvalue())
 
             async def run() -> None:
                 if use_http:
@@ -329,9 +339,11 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
                 enabled_tools=frozenset({"metadata_search", "get_document"}),
             )
             events = io.StringIO()
+            access_log = AccessLog(root)
+            stack.callback(access_log.close)
             server = FastMCP(
                 "bearer-http-test",
-                auth=MCPBearerProvider(config),
+                auth=MCPBearerProvider(config, access_log),
                 tasks=False,
             )
             server.add_middleware(
@@ -340,7 +352,7 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
                     auth,
                     config,
                     RollingLimiter(10),
-                    events=AccessEvents(events),
+                    events=AccessEvents(events, access_log),
                 )
             )
             register_tools(server, vault, ToolSelection(config.enabled_tools), auth)
@@ -372,6 +384,10 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
                         base_url="http://matlock.test",
                     ) as raw_client:
                         self.assertEqual((await raw_client.get("/mcp")).status_code, 401)
+                        self.assertEqual(
+                            (await raw_client.get("/mcp?private_query=secret-canary")).status_code,
+                            401,
+                        )
                         self.assertEqual(
                             (
                                 await raw_client.get(
@@ -416,6 +432,20 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
                                 )
                             ).status_code,
                             431,
+                        )
+                        self.assertEqual(
+                            (
+                                await raw_client.post(
+                                    "/mcp",
+                                    headers={
+                                        "Authorization": f"Bearer {token_value}",
+                                        "Content-Length": str(
+                                            config.transport.max_request_bytes + 1
+                                        ),
+                                    },
+                                )
+                            ).status_code,
+                            413,
                         )
                         self.assertEqual(
                             (
@@ -465,6 +495,21 @@ class MCPHTTPIntegrationTests(unittest.TestCase):
                         )
 
             asyncio.run(exercise())
+            output = (root / "logs" / "mcp-access.jsonl").read_text()
+            records = [json.loads(line) for line in output.splitlines()]
+            http_events = [record for record in records if record["event"] == "http_request"]
+            tool_events = [record for record in records if record["event"] == "mcp_tool_call"]
+            self.assertTrue(
+                {400, 401, 413, 431}.issubset({event["status"] for event in http_events})
+            )
+            self.assertTrue(tool_events)
+            self.assertTrue(all(
+                any(http["request_id"] == tool["request_id"] for http in http_events)
+                for tool in tool_events
+            ))
+            self.assertNotIn(token_value, output)
+            self.assertNotIn("secret-canary", output)
+            self.assertNotIn("private.md", output)
 
     def test_combined_google_provider_accepts_bearer_http_calls(self) -> None:
         token_value = "combined_token-0123456789abcdefg"

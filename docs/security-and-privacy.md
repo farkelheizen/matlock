@@ -68,6 +68,14 @@ history store uses `0700` directories and `0600` files, and rejects unsafe
 links and permissions. These modes do not replace host-level access controls,
 encrypted backups, or secure disposal.
 
+MCP access logs include authenticated usernames and operation metadata. The
+optional `[mcp].log_paths` setting adds validated document paths and search
+patterns to both the private access file and stderr tool events, including
+authenticated calls that are subsequently denied. It is off by default. Some
+history-failure diagnostics and history events contain paths independently of
+this option. Access logs omit request bodies, credentials, query strings, and
+client IPs. Rotation limits ordinary file growth but is not secure deletion.
+
 History and restore commands are local operator operations that require
 `auth.trusted_local = true`; trusted-local mode is not remote authentication.
 Restore is not exposed as an MCP tool. Capture is best-effort by default for

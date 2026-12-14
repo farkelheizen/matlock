@@ -31,6 +31,7 @@ from pydantic import AnyUrl
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .access_log import AccessLog, HTTPAccessEvents
 from .config import MCPServerConfig, bearer_token_digest
 
 GOOGLE_ISSUER = "https://accounts.google.com"
@@ -43,6 +44,18 @@ _LOGGER = logging.getLogger(__name__)
 _REDIRECT_LOG_LIMIT = 20
 _REDIRECT_LOG_LENGTH = 2048
 _MAX_AUTHORIZATION_HEADER_BYTES = 8192
+
+
+def _access_middleware(config: MCPServerConfig, access_log: AccessLog | None) -> list[Middleware]:
+    if access_log is None:
+        return []
+    return [
+        Middleware(
+            HTTPAccessEvents,
+            access_log=access_log,
+            mcp_path=config.transport.path,
+        )
+    ]
 
 
 class AuthorizationHeaderGuard:
@@ -113,21 +126,27 @@ class MCPBearerVerifier(AuthProvider):
 
 
 class MCPBearerProvider(AuthProvider):
-    def __init__(self, config: MCPServerConfig) -> None:
+    def __init__(self, config: MCPServerConfig, access_log: AccessLog | None = None) -> None:
         if config.google_enabled or not config.bearer_enabled:
             raise ValueError("MCPBearerProvider requires bearer-only authentication")
         super().__init__(
             base_url=config.base_url,
             required_scopes=[],
         )
+        self.config = config
         self._verifier = MCPBearerVerifier(config)
         self._header_guard = Middleware(AuthorizationHeaderGuard)
+        self._access_log = access_log
 
     async def verify_token(self, token: str) -> FastMCPAccessToken | None:
         return await self._verifier.verify_token(token)
 
     def get_middleware(self) -> list[Middleware]:
-        return [self._header_guard, *super().get_middleware()]
+        return [
+            *_access_middleware(self.config, self._access_log),
+            self._header_guard,
+            *super().get_middleware(),
+        ]
 
 
 def _redirect_allowed(uri: str, patterns: tuple[str, ...]) -> bool:
@@ -244,12 +263,13 @@ class _StrictRedirectClient(ProxyDCRClient):
 
 
 class MCPGoogleProvider(GoogleProvider):
-    def __init__(self, config: MCPServerConfig) -> None:
+    def __init__(self, config: MCPServerConfig, access_log: AccessLog | None = None) -> None:
         if not config.google_enabled or config.state_dir is None:
             raise ValueError("MCPGoogleProvider requires Google authentication")
         self.config = config
         self._bearer_verifier: MCPBearerVerifier | None = None
         self._header_guard = Middleware(AuthorizationHeaderGuard)
+        self._access_log = access_log
         diagnostic_redirects = os.environ.get("MATLOCK_MCP_DIAGNOSTIC_REDIRECTS", "0")
         if diagnostic_redirects not in {"0", "1"}:
             raise ValueError("MATLOCK_MCP_DIAGNOSTIC_REDIRECTS must be 0 or 1")
@@ -298,7 +318,11 @@ class MCPGoogleProvider(GoogleProvider):
         return verified if verified_google_email(verified, self.config) is not None else None
 
     def get_middleware(self) -> list[Middleware]:
-        return [self._header_guard, *super().get_middleware()]
+        return [
+            *_access_middleware(self.config, self._access_log),
+            self._header_guard,
+            *super().get_middleware(),
+        ]
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         redirects = client_info.redirect_uris or []

@@ -132,6 +132,11 @@ class ServiceCompositionTests(unittest.TestCase):
                     asyncio.run(list_tools()),
                     {"vector_search", "semantic_search", "hybrid_knowledge_search"},
                 )
+        log_file = self.base / ".matlock" / "logs" / "mcp-access.jsonl"
+        self.assertTrue(log_file.is_file())
+        log_file.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "private file"):
+            build_services(config, include_mcp=True)
 
     def test_neural_initialization_failure_remains_an_error(self) -> None:
         self.config_path.write_text(

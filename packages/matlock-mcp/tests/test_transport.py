@@ -6,6 +6,7 @@ import json
 import ssl
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fastmcp import FastMCP
+from matlock_mcp.access_log import AccessLog
 from matlock_mcp.auth import MCPGoogleProvider
 from matlock_mcp.config import MCPServerConfig, MCPTransportConfig
 from matlock_mcp.controls import AccessEvents
@@ -55,6 +57,81 @@ def write_certificate(directory: Path, dns_name: str) -> tuple[Path, Path]:
         )
     )
     return cert_path, key_path
+
+
+class AccessLogTests(unittest.TestCase):
+    def test_rotates_when_next_record_exceeds_ten_mb(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            log = AccessLog(root)
+            try:
+                path = root / "logs" / "mcp-access.jsonl"
+                record_size = len(b'{"event":"test"}\n')
+                with path.open("r+b") as stream:
+                    stream.truncate(10_000_000 - record_size)
+                log.emit({"event": "test"})
+                self.assertEqual(path.stat().st_size, 10_000_000)
+                self.assertFalse((path.parent / f"{path.name}.1").exists())
+                log.emit({"event": "test"})
+                self.assertEqual((path.parent / f"{path.name}.1").stat().st_size, 10_000_000)
+                self.assertEqual(json.loads(path.read_text()), {"event": "test"})
+            finally:
+                log.close()
+
+    def test_rotation_retention_and_private_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            log = AccessLog(root)
+            try:
+                path = root / "logs" / "mcp-access.jsonl"
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+                with patch("matlock_mcp.access_log._MAX_BYTES", 100):
+                    for index in range(8):
+                        log.emit({"index": index, "padding": "x" * 75})
+                self.assertEqual(json.loads(path.read_text())["index"], 7)
+                oldest = path.parent / f"{path.name}.5"
+                self.assertEqual(json.loads(oldest.read_text())["index"], 2)
+                self.assertFalse((path.parent / f"{path.name}.6").exists())
+            finally:
+                log.close()
+
+    def test_refuses_symlink_and_insecure_existing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs = root / "logs"
+            logs.mkdir(mode=0o700)
+            path = logs / "mcp-access.jsonl"
+            target = root / "target"
+            target.write_text("unchanged", encoding="utf-8")
+            path.symlink_to(target)
+            with self.assertRaises(OSError):
+                AccessLog(root)
+            self.assertEqual(target.read_text(), "unchanged")
+            path.unlink()
+            path.write_text("", encoding="utf-8")
+            path.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "private file"):
+                AccessLog(root)
+
+    def test_concurrent_instances_keep_complete_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = AccessLog(root)
+            second = AccessLog(root)
+            try:
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    list(
+                        pool.map(
+                            lambda index: (first if index % 2 else second).emit({"index": index}),
+                            range(200),
+                        )
+                    )
+                lines = (root / "logs" / "mcp-access.jsonl").read_text().splitlines()
+                self.assertEqual({json.loads(line)["index"] for line in lines}, set(range(200)))
+            finally:
+                first.close()
+                second.close()
 
 
 class RequestSizeLimitTests(unittest.TestCase):

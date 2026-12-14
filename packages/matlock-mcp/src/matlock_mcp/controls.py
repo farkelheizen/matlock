@@ -13,15 +13,16 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, TextIO, get_type_hints
+from uuid import uuid4
 
 import mcp.types
 from fastmcp import FastMCP
 from fastmcp.exceptions import NotFoundError, ToolError
-from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.tool import FunctionTool, ToolResult
 from matlock_auth import AuthService
-from matlock_models import Principal
+from matlock_models import Principal, canonical_relative_path
 from matlock_vault import (
     AccessDenied,
     DocumentNotFound,
@@ -32,8 +33,9 @@ from matlock_vault import (
 )
 from pydantic import TypeAdapter, ValidationError
 
+from .access_log import _REQUEST_ID, AccessLog
 from .auth import authenticated_principal_from_access_token
-from .config import MCPServerConfig
+from .config import ALL_TOOLS, MCPServerConfig
 from .errors import HookDenied, MCPCallRejected
 
 current_principal: ContextVar[Principal | None] = ContextVar("matlock_mcp_principal", default=None)
@@ -105,12 +107,17 @@ class RollingLimiter:
 @dataclass(slots=True)
 class AccessEvents:
     stream: TextIO = sys.stderr
+    access_log: AccessLog | None = None
 
     def emit(self, event: Mapping[str, object]) -> None:
-        self.stream.write(
-            json.dumps(event, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n"
-        )
-        self.stream.flush()
+        try:
+            if self.access_log is not None:
+                self.access_log.emit(event)
+        finally:
+            self.stream.write(
+                json.dumps(event, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n"
+            )
+            self.stream.flush()
 
 
 def configure_safe_logging() -> None:
@@ -180,6 +187,23 @@ def require_principal() -> Principal:
     return principal
 
 
+def _invalid_argument_message(name: str, arguments: object) -> str:
+    if name in {
+        "get_document",
+        "put_document",
+        "put_document_metadata",
+        "put_document_body",
+        "delete_document",
+    } and isinstance(arguments, dict):
+        path = arguments.get("path")
+        if path is not None:
+            try:
+                canonical_relative_path(path)
+            except (TypeError, ValueError):
+                return "invalid_argument: path must be a canonical relative POSIX path"
+    return "invalid_argument"
+
+
 class CallControls(Middleware):
     def __init__(
         self,
@@ -204,12 +228,22 @@ class CallControls(Middleware):
     ) -> ToolResult:
         name = context.message.name
         started = time.monotonic()
+        operation_id = uuid4().hex
         event: dict[str, object] = {
+            "event": "mcp_tool_call",
             "timestamp": datetime.now(UTC).isoformat(),
-            "tool": name[:128],
+            "operation_id": operation_id,
+            "tool": name if name in ALL_TOOLS else "unknown",
             "outcome": "internal_error",
         }
+        try:
+            request_id = get_http_request().scope.get(_REQUEST_ID)
+        except RuntimeError:
+            request_id = None
+        if isinstance(request_id, str):
+            event["request_id"] = request_id
         succeeded = False
+        stage = "authentication"
         identity_token: Token[Principal | None] | None = None
         try:
             authenticated = authenticated_principal_from_access_token(
@@ -220,18 +254,22 @@ class CallControls(Middleware):
             principal, auth_method = authenticated
             event["user_name"] = principal.user_name
             event["auth_method"] = auth_method
+            stage = "rate_limit"
             self.limiter.check(principal)
+            stage = "tool_lookup"
             try:
                 tool = await self.server.get_tool(name)
             except NotFoundError as exc:
                 raise MCPCallRejected("invalid_argument") from exc
             if not isinstance(tool, FunctionTool) or tool.task_config.mode != "forbidden":
                 raise MCPCallRejected("internal_error")
+            stage = "arguments"
             arguments = _validate_arguments(
                 tool.fn,
                 context.message.arguments or {},
                 self.config.max_argument_bytes,
             )
+            stage = "pre_call_hook"
             for hook in self.hooks:
                 try:
                     rewritten = hook(
@@ -244,7 +282,9 @@ class CallControls(Middleware):
                     raise MCPCallRejected("unavailable") from exc
                 except Exception as exc:
                     logging.getLogger(__name__).error(
-                        "MCP pre-call hook failed (%s)", type(exc).__name__
+                        "MCP pre-call hook failed operation_id=%s (%s)",
+                        operation_id,
+                        type(exc).__name__,
                     )
                     raise MCPCallRejected("internal_error") from None
                 if not isinstance(rewritten, Mapping):
@@ -254,9 +294,22 @@ class CallControls(Middleware):
                     dict(rewritten),
                     self.config.max_argument_bytes,
                 )
+            if self.config.log_paths:
+                for field in ("path", "path_pattern"):
+                    path = arguments.get(field)
+                    if not isinstance(path, str) or len(path) > 4096:
+                        continue
+                    try:
+                        canonical_relative_path(path)
+                        path.encode("utf-8")
+                    except (TypeError, ValueError, UnicodeEncodeError):
+                        pass
+                    else:
+                        event[field] = path
             identity_token = current_principal.set(principal)
-            message = context.message.model_copy(update={"arguments": arguments})
-            result = await call_next(context.copy(message=message))
+            tool_message = context.message.model_copy(update={"arguments": arguments})
+            stage = "vault"
+            result = await call_next(context.copy(message=tool_message))
             event["outcome"] = "success"
             succeeded = True
             return result
@@ -264,7 +317,14 @@ class CallControls(Middleware):
             event["outcome"] = exc.category
             if exc.retry_after is not None:
                 event["retry_after"] = exc.retry_after
-            raise ToolError(exc.category) from None
+            message = (
+                _invalid_argument_message(name, context.message.arguments)
+                if exc.category == "invalid_argument"
+                else exc.category
+            )
+            if message != exc.category:
+                event["reason_code"] = "invalid_path"
+            raise ToolError(message) from None
         except ResourceExhausted:
             event["outcome"] = "resource_exhausted"
             raise ToolError("resource_exhausted") from None
@@ -273,30 +333,53 @@ class CallControls(Middleware):
             raise ToolError("unavailable") from None
         except (InvalidInput, InvalidCursor):
             event["outcome"] = "invalid_argument"
-            raise ToolError("invalid_argument") from None
+            message = _invalid_argument_message(name, context.message.arguments)
+            if message != "invalid_argument":
+                event["reason_code"] = "invalid_path"
+            raise ToolError(message) from None
         except ToolError as exc:
             if isinstance(exc.__cause__, (InvalidInput, InvalidCursor)):
                 event["outcome"] = "invalid_argument"
-                raise ToolError("invalid_argument") from None
-            logging.getLogger(__name__).error("MCP tool call failed (%s)", type(exc).__name__)
+                message = _invalid_argument_message(name, context.message.arguments)
+                if message != "invalid_argument":
+                    event["reason_code"] = "invalid_path"
+                raise ToolError(message) from None
+            error_type = type(exc.__cause__ if exc.__cause__ is not None else exc).__name__[:128]
+            event["error_type"] = error_type
+            logging.getLogger(__name__).error(
+                "MCP tool call failed operation_id=%s stage=%s (%s)",
+                operation_id, stage, error_type,
+            )
             raise ToolError("internal_error") from None
         except VaultError as exc:
             event["outcome"] = "unavailable"
-            logging.getLogger(__name__).error("MCP vault operation failed (%s)", type(exc).__name__)
+            event["error_type"] = type(exc).__name__[:128]
+            logging.getLogger(__name__).error(
+                "MCP vault operation failed operation_id=%s stage=%s (%s)",
+                operation_id, stage, type(exc).__name__,
+            )
             raise ToolError("unavailable") from None
         except Exception as exc:
             event["outcome"] = "internal_error"
-            logging.getLogger(__name__).error("MCP tool call failed (%s)", type(exc).__name__)
+            event["error_type"] = type(exc).__name__[:128]
+            logging.getLogger(__name__).error(
+                "MCP tool call failed operation_id=%s stage=%s (%s)",
+                operation_id, stage, type(exc).__name__,
+            )
             raise ToolError("internal_error") from None
         finally:
             if identity_token is not None:
                 current_principal.reset(identity_token)
+            if not succeeded:
+                event["stage"] = stage
             event["duration_ms"] = max(0, round((time.monotonic() - started) * 1000))
             try:
                 self.events.emit(event)
             except Exception as exc:
                 logging.getLogger(__name__).critical(
-                    "MCP access event emission failed (%s)", type(exc).__name__
+                    "MCP access event emission failed operation_id=%s (%s)",
+                    operation_id,
+                    type(exc).__name__,
                 )
                 if not (succeeded and name in _MUTATING_TOOLS):
                     raise ToolError("internal_error") from None

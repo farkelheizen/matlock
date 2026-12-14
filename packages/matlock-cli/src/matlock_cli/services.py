@@ -10,7 +10,7 @@ from matlock_db import SQLiteIndexRepository, open_repository
 from matlock_fs import VaultFS
 from matlock_history import HistoryStore
 from matlock_ingest import IngestError, IngestPipeline, VaultWatcher
-from matlock_mcp import create_server
+from matlock_mcp import AccessEvents, AccessLog, create_server
 from matlock_scan import ScanEngine
 from matlock_text import (
     Embedder,
@@ -176,7 +176,15 @@ def build_services(
         if include_mcp:
             assert config.mcp is not None
             assert auth is not None
-            mcp_server = create_server(vault, auth, config.mcp, hooks.mcp_pre_call)
+            access_log = AccessLog(config.state.directory)
+            stack.callback(access_log.close)
+            mcp_server = create_server(
+                vault,
+                auth,
+                config.mcp,
+                hooks.mcp_pre_call,
+                events=AccessEvents(access_log=access_log),
+            )
         bundle = ServiceBundle(
             config=config,
             repository=repository,

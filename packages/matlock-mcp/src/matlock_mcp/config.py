@@ -144,6 +144,7 @@ class MCPServerConfig:
         metadata={"sensitive": True},
     )
     allow_bearer_http: bool = False
+    log_paths: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.base_url, str) or not self.base_url:
@@ -152,6 +153,8 @@ class MCPServerConfig:
             raise ValueError("authentication enable flags must be bools")
         if not isinstance(self.allow_bearer_http, bool):
             raise ValueError("allow_bearer_http must be a bool")
+        if not isinstance(self.log_paths, bool):
+            raise ValueError("log_paths must be a bool")
         if not self.google_enabled and not self.bearer_enabled:
             raise ValueError("at least one MCP authentication method must be enabled")
         if not isinstance(self.transport, MCPTransportConfig):
