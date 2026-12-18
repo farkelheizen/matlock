@@ -108,6 +108,7 @@ class IndexedDocument:
     processing_fingerprint: str
     embedding_model: str | None = None
     embedding_version: str | None = None
+    indexed_at: str | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         canonical_relative_path(self.path)
@@ -123,6 +124,7 @@ class IndexedDocument:
         )
         _optional_string(self.embedding_model, "embedding_model")
         _optional_string(self.embedding_version, "embedding_version")
+        _optional_string(self.indexed_at, "indexed_at")
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +159,7 @@ class SearchRequest:
     query_vector: tuple[float, ...] | None = None
     embedding_space: str | None = None
     path_pattern: str | None = None
+    sort: Literal["default", "last_indexed_desc"] = "default"
 
     def __post_init__(self) -> None:
         if not isinstance(self.query, str):
@@ -177,6 +180,10 @@ class SearchRequest:
                 self.path_pattern.encode("utf-8")
             except UnicodeEncodeError as exc:
                 raise ValueError("path_pattern must contain valid Unicode") from exc
+        if self.sort not in ("default", "last_indexed_desc"):
+            raise ValueError("unsupported search sort")
+        if self.sort != "default" and self.mode != "metadata":
+            raise ValueError("last_indexed_desc sort is only available for metadata search")
         if self.query_vector is not None:
             vector = tuple(self.query_vector)
             if not vector or any(

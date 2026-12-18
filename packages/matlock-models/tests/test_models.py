@@ -147,6 +147,8 @@ class DomainModelTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             SearchRequest(mode="vector", query_vector=(float("inf"),))
+        with self.assertRaises(ValueError):
+            SearchRequest(mode="fts", sort="last_indexed_desc")
 
     def test_document_metadata_is_detached_from_callers(self) -> None:
         metadata = {"tags": ["draft"]}

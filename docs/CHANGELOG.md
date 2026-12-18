@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add opt-in `last_indexed_desc` sorting and indexed timestamps to MCP
+  `metadata_search` results while preserving path-ascending defaults and
+  cursor compatibility.
 - Add private rotating MCP HTTP and tool access logs, request correlation, sanitized
   diagnostics, optional path logging, and actionable invalid-path guidance.
 - Bump all workspace packages and internal dependencies to 3.7.0.
