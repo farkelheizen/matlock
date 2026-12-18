@@ -1555,6 +1555,7 @@ def _document_from_row(row: sqlite3.Row) -> IndexedDocument:
         processing_fingerprint=str(row["processing_fingerprint"]),
         embedding_model=row["embedding_model"],
         embedding_version=row["embedding_version"],
+        indexed_at=str(row["ingested_at"]),
     )
 
 

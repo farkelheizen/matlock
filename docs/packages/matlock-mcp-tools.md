@@ -101,6 +101,7 @@ Each `SearchHit` has:
 | `score` | `number` | Search score. For vector hits this is also the distance. |
 | `channel` | `string` | Current values: `metadata`, `fts`, or `vector`. |
 | `rank` | `integer \| null` | Rank assigned by the search operation. |
+| `last_indexed_at` | `string \| null` | UTC timestamp of the latest successful index write for the document. This is not filesystem modification time and may advance after a configuration-driven re-index. |
 | `distance` | `number` | Present only for vector-channel hits. |
 
 ### `metadata_search`
@@ -115,6 +116,17 @@ argument is required.
 
 **Returns:** The shared search result object. Metadata-only hits have
 `chunk_id` and `content` set to `null`.
+
+`metadata_search` also accepts:
+
+| Argument | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `sort` | `string` | `"default"` | `default` preserves path ascending. `last_indexed_desc` orders by the latest successful index timestamp descending, then path ascending. |
+
+The `last_indexed_desc` order is useful for recently processed documents. It
+does not represent the filesystem modification time: a successful re-index can
+advance `last_indexed_at` without a file edit. The value is included in the
+opaque cursor fingerprint, so continue paginating with the same `sort` value.
 
 ### `full_text_search`
 

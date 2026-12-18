@@ -644,6 +644,8 @@ class VaultService:
         fingerprint_request = asdict(normalized_request)
         if normalized_request.path_pattern is None:
             fingerprint_request.pop("path_pattern")
+        if normalized_request.sort == "default":
+            fingerprint_request.pop("sort")
         if request.mode == "hybrid":
             fingerprint_request["effective_mode"] = effective_mode
         fingerprint = self._cursor_fingerprint("search", fingerprint_request, principal)
@@ -663,6 +665,18 @@ class VaultService:
                 candidates = self._fuse(candidates_by_channel)
             else:
                 candidates = candidates_by_channel[0]
+            if request.sort == "last_indexed_desc":
+                if any(candidate.document.indexed_at is None for candidate in candidates):
+                    raise VaultError("index result is missing its indexing timestamp")
+                candidates = sorted(candidates, key=self._candidate_tie_key)
+                candidates.sort(
+                    key=lambda candidate: candidate.document.indexed_at or "",
+                    reverse=True,
+                )
+                candidates = [
+                    replace(candidate, rank=rank)
+                    for rank, candidate in enumerate(candidates, 1)
+                ]
             page = candidates[offset : offset + request.limit]
             next_cursor = (
                 self._encode_cursor(fingerprint, offset + request.limit)

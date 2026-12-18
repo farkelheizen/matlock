@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastmcp import FastMCP
 from fastmcp.tools.tool import ToolResult
@@ -41,6 +41,7 @@ def _candidate_result(candidate: SearchCandidate) -> dict[str, Any]:
         "score": candidate.score,
         "channel": candidate.channel.value,
         "rank": candidate.rank,
+        "last_indexed_at": candidate.document.indexed_at,
     }
     if candidate.channel.value == "vector":
         result["distance"] = candidate.score
@@ -120,8 +121,18 @@ _SearchCursor = Annotated[
     Field(
         description=(
             "Opaque `next_cursor` from a previous page. Reuse the same tool, "
-            "query, filters, path pattern, limit and caller; otherwise start a "
-            "new search."
+            "query, filters, path pattern, limit, sort (when applicable) and "
+            "caller; otherwise start a new search."
+        )
+    ),
+]
+_MetadataSearchSort = Annotated[
+    Literal["default", "last_indexed_desc"],
+    Field(
+        description=(
+            "Result order for document hits. `default` preserves path ascending; "
+            "`last_indexed_desc` orders by the latest successful index timestamp "
+            "descending, then path ascending."
         )
     ),
 ]
@@ -294,6 +305,7 @@ def register_tools(
         limit: _SearchLimit = 20,
         cursor: _SearchCursor = None,
         path_pattern: _PathPattern = None,
+        sort: _MetadataSearchSort = "default",
     ) -> dict[str, object]:
         (
             "Find authorized, current documents by metadata, attributes and/or path."
@@ -309,6 +321,7 @@ def register_tools(
                 limit=limit,
                 cursor=cursor,
                 path_pattern=path_pattern,
+                sort=sort,
             )
         )
         return _search_result(vault.search(request, require_principal()))

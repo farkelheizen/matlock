@@ -211,7 +211,7 @@ class MCPRegistrationTests(unittest.TestCase):
             expected_fields = {
                 "metadata_search": {
                     "metadata_filters", "attribute_filters", "limit", "cursor",
-                    "path_pattern",
+                    "path_pattern", "sort",
                 },
                 "get_search_capabilities": set(),
                 "full_text_search": {
@@ -247,6 +247,7 @@ class MCPRegistrationTests(unittest.TestCase):
                 "metadata_search": {
                     "metadata_filters": "object", "attribute_filters": "object",
                     "limit": "integer", "cursor": "string", "path_pattern": "string",
+                    "sort": "string",
                 },
                 "get_search_capabilities": {},
                 "full_text_search": {
@@ -311,6 +312,7 @@ class MCPRegistrationTests(unittest.TestCase):
                 "metadata_search": {
                     "metadata_filters": None, "attribute_filters": None,
                     "limit": 20, "cursor": None, "path_pattern": None,
+                    "sort": "default",
                 },
                 "full_text_search": {
                     "metadata_filters": None, "attribute_filters": None,
@@ -351,8 +353,8 @@ class MCPRegistrationTests(unittest.TestCase):
                 "limit": "Page size from 1 to 100; default 20.",
                 "cursor": (
                     "Opaque `next_cursor` from a previous page. Reuse the same "
-                    "tool, query, filters, path pattern, limit and caller; "
-                    "otherwise start a new search."
+                    "tool, query, filters, path pattern, limit, sort (when "
+                    "applicable) and caller; otherwise start a new search."
                 ),
                 "path_pattern": (
                     "Optional case-sensitive canonical vault-relative path "
@@ -389,6 +391,11 @@ class MCPRegistrationTests(unittest.TestCase):
                 )
             }
             expected_argument_descriptions["get_search_capabilities"] = {}
+            expected_argument_descriptions["metadata_search"]["sort"] = (
+                "Result order for document hits. `default` preserves path ascending; "
+                "`last_indexed_desc` orders by the latest successful index timestamp "
+                "descending, then path ascending."
+            )
             expected_argument_descriptions["full_text_search"]["keyword_query"] = (
                 "Nonempty phrase to match as literal full text, not an FTS query expression."
             )
@@ -602,6 +609,7 @@ class MCPRegistrationTests(unittest.TestCase):
                     "attribute_filters": {"document.review": True},
                     "limit": 4,
                     "path_pattern": "notes/**/*.md",
+                    "sort": "last_indexed_desc",
                 },
             )
             self.assertIsNotNone(result.structured_content)
@@ -693,6 +701,7 @@ class MCPRegistrationTests(unittest.TestCase):
         self.assertEqual(calls[0].args[0].metadata_filters, {"project": "demo"})
         self.assertEqual(calls[0].args[0].attribute_filters, {"document.review": True})
         self.assertEqual(calls[0].args[0].limit, 4)
+        self.assertEqual(calls[0].args[0].sort, "last_indexed_desc")
         self.assertEqual(calls[1].args[0].mode, "fts")
         self.assertEqual(calls[1].args[0].query, "needle")
         self.assertEqual(calls[2].args[0].mode, "semantic")

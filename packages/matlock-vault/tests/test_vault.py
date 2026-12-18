@@ -207,6 +207,49 @@ class VaultTests(unittest.TestCase):
         with self.assertRaises(InvalidCursor):
             self.service.search(SearchRequest(mode="metadata", cursor="invalid"))
 
+    def test_metadata_search_can_sort_documents_by_last_indexed_descending(self) -> None:
+        with patch(
+            "matlock_db.repository._now",
+            side_effect=[
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-02T00:00:00+00:00",
+            ],
+        ):
+            self.add_document("a.md", "first", {})
+            self.add_document("b.md", "second", {})
+
+        default_page = self.service.search(SearchRequest(mode="metadata"))
+        sorted_page = self.service.search(
+            SearchRequest(mode="metadata", sort="last_indexed_desc", limit=1)
+        )
+
+        self.assertEqual(
+            [candidate.document.path for candidate in default_page.candidates],
+            ["a.md", "b.md"],
+        )
+        self.assertEqual(sorted_page.candidates[0].document.path, "b.md")
+        self.assertEqual(
+            sorted_page.candidates[0].document.indexed_at,
+            "2026-01-02T00:00:00+00:00",
+        )
+        self.assertEqual(sorted_page.candidates[0].rank, 1)
+
+        next_page = self.service.search(
+            SearchRequest(
+                mode="metadata",
+                sort="last_indexed_desc",
+                limit=1,
+                cursor=sorted_page.next_cursor,
+            )
+        )
+        self.assertEqual(next_page.candidates[0].document.path, "a.md")
+        self.assertEqual(next_page.candidates[0].rank, 2)
+
+        with self.assertRaises(InvalidCursor):
+            self.service.search(
+                SearchRequest(mode="metadata", cursor=sorted_page.next_cursor)
+            )
+
     def test_lexical_hybrid_falls_back_to_fts_and_reports_empty_and_hit_modes(self) -> None:
         self.add_document("notes/lexical.md", "starlight archive", {"topic": "sky"})
         hit = self.service.search(

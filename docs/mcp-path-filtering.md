@@ -170,9 +170,9 @@ The default `limit` is 20 and the maximum is 100. If `next_cursor` is not
 }
 ```
 
-Treat the cursor as opaque. Keep the pattern, filters, query, limit, and caller
-identity unchanged; start a new search if they change. A changing index or
-access policy may also affect subsequent requests.
+Treat the cursor as opaque. Keep the pattern, filters, query, limit, sort
+choice, and caller identity unchanged; start a new search if they change. A
+changing index or access policy may also affect subsequent requests.
 
 ## Troubleshooting and performance
 
