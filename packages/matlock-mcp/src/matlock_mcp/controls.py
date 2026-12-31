@@ -10,7 +10,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol, TextIO, get_type_hints
 from uuid import uuid4
@@ -106,7 +106,7 @@ class RollingLimiter:
 
 @dataclass(slots=True)
 class AccessEvents:
-    stream: TextIO = sys.stderr
+    stream: TextIO = field(default_factory=lambda: sys.stderr)
     access_log: AccessLog | None = None
 
     def emit(self, event: Mapping[str, object]) -> None:

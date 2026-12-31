@@ -6,6 +6,7 @@ import json
 import logging
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
@@ -93,6 +94,13 @@ def context(arguments: dict[str, Any] | None = None) -> MiddlewareContext[CallTo
 
 
 class MCPControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_stream_uses_current_stderr(self) -> None:
+        stream = io.StringIO()
+        with redirect_stderr(stream):
+            AccessEvents().emit({"event": "mcp_tool_call"})
+
+        self.assertEqual(json.loads(stream.getvalue()), {"event": "mcp_tool_call"})
+
     async def test_file_failure_still_attempts_stderr(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             log = AccessLog(Path(temporary))

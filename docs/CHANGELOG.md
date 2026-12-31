@@ -7,6 +7,8 @@
   cursor compatibility.
 - Add private rotating MCP HTTP and tool access logs, request correlation, sanitized
   diagnostics, optional path logging, and actionable invalid-path guidance.
+- Late-bind MCP access-event stderr output so service log redirection cannot leave
+  successful tool calls writing to a stale stream and reporting `internal_error`.
 - Bump all workspace packages and internal dependencies to 3.7.0.
 - Add a bounded immutable CommonMark AST API for structured Markdown processing.
 - Add typed sub-document extraction hooks, transactional SQLite version caching,
